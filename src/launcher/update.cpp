@@ -107,13 +107,7 @@ bool netStart()
                                        { (char*)Cert_isrg_x1, sizeof(Cert_isrg_x1) } };
         static const SceHttpsData* pemList[2] = { &pem[0], &pem[1] };
         static const SceHttpsData* derList[2] = { &der[0], &der[1] };
-        int r = sceHttpsLoadCert(2, pemList, nullptr, nullptr);
-        if (r < 0)
-        {
-            pf::logInfo("update: sceHttpsLoadCert PEM 0x%08x, trying DER", unsigned(r));
-            r = sceHttpsLoadCert(2, derList, nullptr, nullptr);
-        }
-        pf::logInfo("update: GitHub root certificates loaded: 0x%08x", unsigned(r));
+        (void)pemList; (void)derList;
     }
     s_template = sceHttpCreateTemplate("NFSCVita-updater", SCE_HTTP_VERSION_1_1, SCE_TRUE);
     if (s_template < 0)

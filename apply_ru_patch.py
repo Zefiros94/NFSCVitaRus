@@ -90,7 +90,15 @@ ok5 = patch_file('src/lib/winapi/kernel32.cpp', [
     ('Таблица CP1251 в MultiByteToWideChar', old_mb, new_mb, 'cp1251_high')
 ])
 
-# 5. Настройка апдейтера на форк Zefiros94/NFSCVitaRus + SSL callback на s_template + User-Agent
+# 5. Настройка апдейтера на форк Zefiros94/NFSCVitaRus + отключение sceHttpsLoadCert + SSL callback
+cert_block = '''        int r = sceHttpsLoadCert(2, pemList, nullptr, nullptr);
+        if (r < 0)
+        {
+            pf::logInfo("update: sceHttpsLoadCert PEM 0x%08x, trying DER", unsigned(r));
+            r = sceHttpsLoadCert(2, derList, nullptr, nullptr);
+        }
+        pf::logInfo("update: GitHub root certificates loaded: 0x%08x", unsigned(r));'''
+
 tpl_old = '''    sceHttpSetResolveTimeOut(s_template, 3 * 1000 * 1000);
     sceHttpSetConnectTimeOut(s_template, 3 * 1000 * 1000);
     sceHttpSetSendTimeOut(s_template, 5 * 1000 * 1000);
@@ -117,6 +125,12 @@ ok6 = patch_file('src/launcher/update.cpp', [
         'Swisha33/NFSCVita/releases',
         'Zefiros94/NFSCVitaRus/releases',
         'Zefiros94/NFSCVitaRus/releases'
+    ),
+    (
+        'Отключение ручной загрузки старых сертификатов (используем iTLS-Enso)',
+        cert_block,
+        '        (void)pemList; (void)derList;',
+        '(void)pemList; (void)derList;'
     ),
     (
         'Настройка таймаутов и SSL callback на s_template',
