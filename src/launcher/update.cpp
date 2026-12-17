@@ -107,7 +107,13 @@ bool netStart()
                                        { (char*)Cert_isrg_x1, sizeof(Cert_isrg_x1) } };
         static const SceHttpsData* pemList[2] = { &pem[0], &pem[1] };
         static const SceHttpsData* derList[2] = { &der[0], &der[1] };
-        (void)pemList; (void)derList;
+        int r = sceHttpsLoadCert(2, pemList, nullptr, nullptr);
+        if (r < 0)
+        {
+            pf::logInfo("update: sceHttpsLoadCert PEM 0x%08x, trying DER", unsigned(r));
+            r = sceHttpsLoadCert(2, derList, nullptr, nullptr);
+        }
+        pf::logInfo("update: GitHub root certificates loaded: 0x%08x", unsigned(r));
     }
     s_template = sceHttpCreateTemplate("NFSCVita-updater", SCE_HTTP_VERSION_1_1, SCE_TRUE);
     if (s_template < 0)
@@ -118,7 +124,7 @@ bool netStart()
     sceHttpSetResolveTimeOut(s_template, 15 * 1000 * 1000);
     sceHttpSetConnectTimeOut(s_template, 15 * 1000 * 1000);
     sceHttpSetSendTimeOut(s_template, 5 * 1000 * 1000);
-    sceHttpSetRecvTimeOut(s_template, 20 * 1000 * 1000);
+    sceHttpSetRecvTimeOut(s_template, 10 * 1000 * 1000);
     // github.com answers with ~6 KB of headers (content security policy), above the default limit.
     sceHttpSetResponseHeaderMaxSize(s_template, 64 * 1024);
     sceHttpSetAutoRedirect(s_template, SCE_FALSE);   // redirects to another host: followed in download()
@@ -135,10 +141,7 @@ bool download(const std::string& firstUrl, std::vector<uint8_t>& out,
     std::string location;
     if (s_template < 0)
         return false;
-    sceHttpsDisableOption(SCE_HTTPS_FLAG_SERVER_VERIFY | SCE_HTTPS_FLAG_CN_CHECK | SCE_HTTPS_FLAG_KNOWN_CA_CHECK);
     const int conn = sceHttpCreateConnectionWithURL(s_template, url.c_str(), SCE_TRUE);
-    if (conn >= 0)
-        sceHttpsSetSslCallback(conn, [](unsigned int, void * const *, int, void *) -> int { return 0; }, nullptr);
     if (conn < 0)
     {
         pf::logError("update: connection to %s failed 0x%08x", url.c_str(), unsigned(conn));
@@ -148,9 +151,7 @@ bool download(const std::string& firstUrl, std::vector<uint8_t>& out,
     bool ok = false;
     if (req >= 0)
     {
-        sceHttpsSetSslCallback(req, [](unsigned int, void * const *, int, void *) -> int { return 0; }, nullptr);
         sceHttpAddRequestHeader(req, "Accept", "*/*", SCE_HTTP_HEADER_ADD);
-        sceHttpAddRequestHeader(req, "User-Agent", "NFSCVita-Updater", SCE_HTTP_HEADER_ADD);
         int status = 0;
         int result = sceHttpSendRequest(req, nullptr, 0);
         if (result >= 0)
