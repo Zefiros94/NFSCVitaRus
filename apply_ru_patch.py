@@ -1,4 +1,4 @@
-import os
+﻿import os
 import sys
 
 def patch_file(filepath, replacements):
@@ -90,13 +90,19 @@ ok5 = patch_file('src/lib/winapi/kernel32.cpp', [
     ('Таблица CP1251 в MultiByteToWideChar', old_mb, new_mb, 'cp1251_high')
 ])
 
-# 5. Перенаправление проверки обновлений на форк Zefiros94/NFSCVitaRus
+# 5. Перенаправление проверки обновлений на форк Zefiros94/NFSCVitaRus и отключение проверки SSL-сертификатов
 ok6 = patch_file('src/launcher/update.cpp', [
     (
         'URL релизов на форк Zefiros94/NFSCVitaRus',
         'Swisha33/NFSCVita/releases',
         'Zefiros94/NFSCVitaRus/releases',
         'Zefiros94/NFSCVitaRus/releases'
+    ),
+    (
+        'Отключение проверки SSL-сертификатов (SCE_HTTPS_FLAG_SERVER_VERIFY)',
+        'sceHttpSetAutoRedirect(s_template, SCE_FALSE);',
+        'sceHttpSetAutoRedirect(s_template, SCE_FALSE);\n    sceHttpsDisableOption(SCE_HTTPS_FLAG_SERVER_VERIFY);',
+        'SCE_HTTPS_FLAG_SERVER_VERIFY'
     )
 ])
 

@@ -127,7 +127,8 @@ bool netStart()
     sceHttpSetRecvTimeOut(s_template, 10 * 1000 * 1000);
     // github.com answers with ~6 KB of headers (content security policy), above the default limit.
     sceHttpSetResponseHeaderMaxSize(s_template, 64 * 1024);
-    sceHttpSetAutoRedirect(s_template, SCE_FALSE);   // redirects to another host: followed in download()
+    sceHttpSetAutoRedirect(s_template, SCE_FALSE);
+    sceHttpsDisableOption(SCE_HTTPS_FLAG_SERVER_VERIFY);   // redirects to another host: followed in download()
     return true;
 }
 
