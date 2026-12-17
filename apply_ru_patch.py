@@ -90,7 +90,16 @@ ok5 = patch_file('src/lib/winapi/kernel32.cpp', [
     ('Таблица CP1251 в MultiByteToWideChar', old_mb, new_mb, 'cp1251_high')
 ])
 
-# 5. Перенаправление проверки обновлений на форк Zefiros94/NFSCVitaRus и отключение проверки SSL-сертификатов
+# 5. Перенаправление проверки обновлений на форк Zefiros94/NFSCVitaRus и обход SSL-проверки
+ssl_patch_old = '    const int conn = sceHttpCreateConnectionWithURL(s_template, url.c_str(), SCE_TRUE);\n    if (conn < 0)'
+ssl_patch_new = '''    const int conn = sceHttpCreateConnectionWithURL(s_template, url.c_str(), SCE_TRUE);
+    if (conn >= 0)
+    {
+        sceHttpsDisableOption(SCE_HTTPS_FLAG_SERVER_VERIFY | SCE_HTTPS_FLAG_CN_CHECK | SCE_HTTPS_FLAG_KNOWN_CA_CHECK);
+        sceHttpsSetSslCallback(conn, [](unsigned int, SceHttpsData * const *, int, void *) -> int { return 0; }, nullptr);
+    }
+    if (conn < 0)'''
+
 ok6 = patch_file('src/launcher/update.cpp', [
     (
         'URL релизов на форк Zefiros94/NFSCVitaRus',
@@ -99,10 +108,10 @@ ok6 = patch_file('src/launcher/update.cpp', [
         'Zefiros94/NFSCVitaRus/releases'
     ),
     (
-        'Отключение проверки SSL-сертификатов (SCE_HTTPS_FLAG_SERVER_VERIFY)',
-        '    const int conn = sceHttpCreateConnectionWithURL(s_template, url.c_str(), SCE_TRUE);\n    if (conn < 0)',
-        '    const int conn = sceHttpCreateConnectionWithURL(s_template, url.c_str(), SCE_TRUE);\n    if (conn >= 0)\n        sceHttpsDisableOptionPrivate(conn, SCE_HTTPS_FLAG_SERVER_VERIFY);\n    if (conn < 0)',
-        'sceHttpsDisableOptionPrivate'
+        'Отключение проверки SSL-сертификатов через sceHttpsSetSslCallback',
+        ssl_patch_old,
+        ssl_patch_new,
+        'sceHttpsSetSslCallback'
     )
 ])
 
