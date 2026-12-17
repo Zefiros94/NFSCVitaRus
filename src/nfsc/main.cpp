@@ -1470,7 +1470,7 @@ int main(int, char**)
         // if its files exist.
         struct Lang { const char* setting; const char* prefix; const char* registry; };
         static const Lang Langs[] = {
-            { "english", "ENGLISH", "English US" }, { "english_uk", "ENGLISH", "English UK" },
+            { "russian", "RUSSIAN", "Russian" }, { "english", "ENGLISH", "English US" }, { "english_uk", "ENGLISH", "English UK" },
             { "french", "FRENCH", "French" }, { "german", "GERMAN", "German" }, { "italian", "ITALIAN", "Italian" },
             { "spanish", "SPANISH", "Spanish" }, { "mexican", "MEXICAN", "Spanish (Mexican)" },
             { "dutch", "DUTCH", "Dutch" }, { "swedish", "SWEDISH", "Swedish" }, { "danish", "DANISH", "Danish" },
@@ -1519,7 +1519,7 @@ int main(int, char**)
         {
             using namespace win32::registry;
             Key* key = find(root(win32::HKEY_LOCAL_MACHINE),
-                            "Software\\Electronic Arts\\Electronic Arts\\Need for Speed Carbon", true);
+                            "Software\\Electronic Arts\\Need for Speed Carbon", true);
             const char* name = Langs[pick].registry;
             setValue(key, "Language", REG_SZ, name, x86::reg32(strlen(name) + 1));
         }

@@ -19,7 +19,7 @@ import capstone  # noqa: E402
 from disasm import discover, image as pe_image  # noqa: E402
 
 EXE_NAME = 'NFSC.exe'
-EXE_SHA256 = 'baaaaec33873d4ba7e4dbae6a5212049ffdcf9679a35d865d7625b4189952fd3'
+EXE_SHA256 = '5079564ca702a0556c5da78981d938a790d16d551f4936b8c3241d6cfd8088fc'
 
 # Entries only reached through pointers or threads, found by the macOS port's bring-up
 # (github.com/vasist15-source/nfs-carbon-mac game.toml / CLAUDE.md).

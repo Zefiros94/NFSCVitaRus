@@ -142,7 +142,7 @@ static void loadFile(const char* path);
 // Install Dir is the data folder (C:\): without it the game looks for its files under C:\Program Files\EA GAMES.
 static void seedDefaults()
 {
-    static const char language[] = "English US";
+    static const char language[] = "Russian";
     static const char installDir[] = "C:\\";
     Key* carbon = find(root(HKEY_LOCAL_MACHINE), "Software\\Electronic Arts\\Electronic Arts\\Need for Speed Carbon",
                        true);

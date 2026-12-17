@@ -33,7 +33,7 @@ from disasm import analysis, codegen, discover, emit, fpustack, frames, image as
 import bankcode  # noqa: E402
 
 EXE_NAME = 'NFSC.exe'
-EXE_SHA256 = 'baaaaec33873d4ba7e4dbae6a5212049ffdcf9679a35d865d7625b4189952fd3'
+EXE_SHA256 = '5079564ca702a0556c5da78981d938a790d16d551f4936b8c3241d6cfd8088fc'
 MODULE = 'nfsc'
 
 # Audio bank routines (bankcode.py): call operands index the library function table the loader 0x898A82 patches

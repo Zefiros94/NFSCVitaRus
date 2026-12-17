@@ -792,7 +792,7 @@ UINT GetACP(WinApplication* app, x86::CPU& cpu)
 {
     RC_USE(app);
     RC_USE(cpu);
-    return 1252;
+    return 1251;
 }
 BOOL GetCPInfo(WinApplication* app, x86::CPU& cpu,
                UINT CodePage, LPCPINFO lpCPInfo)
@@ -1458,8 +1458,20 @@ int MultiByteToWideChar(WinApplication* app, x86::CPU& cpu,
         return length;
     if (!lpWideCharStr || length > cchWideChar)
         return 0;
-    for (int i = 0; i < length; ++i)
-        lpWideCharStr[i] = WCHAR(x86::reg8(lpMultiByteStr[i]));
+    static const uint16_t cp1251_high[128] = {
+        0x0402,0x0403,0x201A,0x0453,0x201E,0x2026,0x2020,0x2021,0x20AC,0x2030,0x0409,0x2039,0x040A,0x040C,0x040B,0x040F,
+        0x0452,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,0x003F,0x2122,0x0459,0x203A,0x045A,0x045C,0x045B,0x045F,
+        0x00A0,0x040E,0x045E,0x0408,0x00A4,0x0490,0x00A6,0x00A7,0x0401,0x00A9,0x0404,0x00AB,0x00AC,0x00AD,0x00AE,0x0407,
+        0x00B0,0x00B1,0x0406,0x0456,0x0491,0x00B5,0x00B6,0x00B7,0x0451,0x2116,0x0454,0x00BB,0x0458,0x0405,0x0455,0x0457,
+        0x0410,0x0411,0x0412,0x0413,0x0414,0x0415,0x0416,0x0417,0x0418,0x0419,0x041A,0x041B,0x041C,0x041D,0x041E,0x041F,
+        0x0420,0x0421,0x0422,0x0423,0x0424,0x0425,0x0426,0x0427,0x0428,0x0429,0x042A,0x042B,0x042C,0x042D,0x042E,0x042F,
+        0x0430,0x0431,0x0432,0x0433,0x0434,0x0435,0x0436,0x0437,0x0438,0x0439,0x043A,0x043B,0x043C,0x043D,0x043E,0x043F,
+        0x0440,0x0441,0x0442,0x0443,0x0444,0x0445,0x0446,0x0447,0x0448,0x0449,0x044A,0x044B,0x044C,0x044D,0x044E,0x044F
+    };
+    for (int i = 0; i < length; ++i) {
+        const x86::reg8 c = x86::reg8(lpMultiByteStr[i]);
+        lpWideCharStr[i] = (c < 0x80 || CodePage == 65001) ? WCHAR(c) : WCHAR(cp1251_high[c - 0x80]);
+    }
     return length;
 }
 
@@ -3032,14 +3044,14 @@ static const char* localeInfo(DWORD type)
 {
     switch (type & 0xffff)
     {
-    case 0x0001: return "0409";     // LOCALE_ILANGUAGE
-    case 0x0003: return "ENU";      // LOCALE_SABBREVLANGNAME
-    case 0x0007: return "USA";      // LOCALE_SABBREVCTRYNAME
-    case 0x000b: return "437";      // LOCALE_IDEFAULTCODEPAGE
+    case 0x0001: return "0419";     // LOCALE_ILANGUAGE
+    case 0x0003: return "RUS";      // LOCALE_SABBREVLANGNAME
+    case 0x0007: return "RUS";      // LOCALE_SABBREVCTRYNAME
+    case 0x000b: return "866";      // LOCALE_IDEFAULTCODEPAGE
     case 0x000e: return ".";        // LOCALE_SDECIMAL
     case 0x000f: return ",";        // LOCALE_STHOUSAND
     case 0x0010: return "3;0";      // LOCALE_SGROUPING
-    case 0x1004: return "1252";     // LOCALE_IDEFAULTANSICODEPAGE
+    case 0x1004: return "1251";     // LOCALE_IDEFAULTANSICODEPAGE
     default:     return nullptr;
     }
 }
@@ -3247,7 +3259,7 @@ BOOL IsValidCodePage(WinApplication* app, x86::CPU& cpu, UINT CodePage)
 {
     RC_USE(app);
     RC_USE(cpu);
-    return CodePage == 1252 || CodePage == 437 || CodePage == 850 ? 1 : 0;
+    return CodePage == 1251 || CodePage == 1252 || CodePage == 437 || CodePage == 850 ? 1 : 0;
 }
 
 // The one installed locale: English (United States), 0x0409.

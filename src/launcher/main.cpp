@@ -187,9 +187,9 @@ bool updaterCurrent()
 void checkUpdate(Screen& screen, const std::string& cfgText)
 {
     std::string value;
-    bool enabled = true, force = false;
+    bool enabled = false, force = false;
     if (pf::cfgfile::find(cfgText, "update_check", &value) && !pf::cfgfile::parseBool(value.c_str(), &enabled))
-        enabled = true;
+        enabled = false;
     // update_force=install also skips the question (unattended tests).
     bool unattended = false;
     if (pf::cfgfile::find(cfgText, "update_force", &value))
