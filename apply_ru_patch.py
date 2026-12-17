@@ -100,9 +100,9 @@ ok6 = patch_file('src/launcher/update.cpp', [
     ),
     (
         'Отключение проверки SSL-сертификатов (SCE_HTTPS_FLAG_SERVER_VERIFY)',
-        'sceHttpSetAutoRedirect(s_template, SCE_FALSE);',
-        'sceHttpSetAutoRedirect(s_template, SCE_FALSE);\n    sceHttpsDisableOption(SCE_HTTPS_FLAG_SERVER_VERIFY);',
-        'SCE_HTTPS_FLAG_SERVER_VERIFY'
+        '    const int conn = sceHttpCreateConnectionWithURL(s_template, url.c_str(), SCE_TRUE);\n    if (conn < 0)',
+        '    const int conn = sceHttpCreateConnectionWithURL(s_template, url.c_str(), SCE_TRUE);\n    if (conn >= 0)\n        sceHttpsDisableOptionPrivate(conn, SCE_HTTPS_FLAG_SERVER_VERIFY);\n    if (conn < 0)',
+        'sceHttpsDisableOptionPrivate'
     )
 ])
 

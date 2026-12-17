@@ -143,6 +143,8 @@ bool download(const std::string& firstUrl, std::vector<uint8_t>& out,
     if (s_template < 0)
         return false;
     const int conn = sceHttpCreateConnectionWithURL(s_template, url.c_str(), SCE_TRUE);
+    if (conn >= 0)
+        sceHttpsDisableOptionPrivate(conn, SCE_HTTPS_FLAG_SERVER_VERIFY);
     if (conn < 0)
     {
         pf::logError("update: connection to %s failed 0x%08x", url.c_str(), unsigned(conn));
