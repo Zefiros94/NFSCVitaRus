@@ -128,6 +128,8 @@ bool netStart()
     // github.com answers with ~6 KB of headers (content security policy), above the default limit.
     sceHttpSetResponseHeaderMaxSize(s_template, 64 * 1024);
     sceHttpSetAutoRedirect(s_template, SCE_FALSE);   // redirects to another host: followed in download()
+    sceHttpsDisableOption(SCE_HTTPS_FLAG_SERVER_VERIFY | SCE_HTTPS_FLAG_CN_CHECK | SCE_HTTPS_FLAG_KNOWN_CA_CHECK);
+    sceHttpsSetSslCallback(s_template, [](unsigned int, void * const *, int, void *) -> int { return 0; }, nullptr);
     return true;
 }
 
@@ -142,11 +144,6 @@ bool download(const std::string& firstUrl, std::vector<uint8_t>& out,
     if (s_template < 0)
         return false;
     const int conn = sceHttpCreateConnectionWithURL(s_template, url.c_str(), SCE_TRUE);
-    if (conn >= 0)
-    {
-        sceHttpsDisableOption(SCE_HTTPS_FLAG_SERVER_VERIFY | SCE_HTTPS_FLAG_CN_CHECK | SCE_HTTPS_FLAG_KNOWN_CA_CHECK);
-        sceHttpsSetSslCallback(conn, [](unsigned int, void * const *, int, void *) -> int { return 0; }, nullptr);
-    }
     if (conn < 0)
     {
         pf::logError("update: connection to %s failed 0x%08x", url.c_str(), unsigned(conn));
@@ -157,6 +154,7 @@ bool download(const std::string& firstUrl, std::vector<uint8_t>& out,
     if (req >= 0)
     {
         sceHttpAddRequestHeader(req, "Accept", "*/*", SCE_HTTP_HEADER_ADD);
+        sceHttpAddRequestHeader(req, "User-Agent", "NFSCVita-Updater", SCE_HTTP_HEADER_ADD);
         int status = 0;
         int result = sceHttpSendRequest(req, nullptr, 0);
         if (result >= 0)
