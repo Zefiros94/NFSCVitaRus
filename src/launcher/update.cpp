@@ -121,10 +121,10 @@ bool netStart()
         pf::logError("update: sceHttpCreateTemplate 0x%08x", unsigned(s_template));
         return false;
     }
-    sceHttpSetResolveTimeOut(s_template, 3 * 1000 * 1000);
-    sceHttpSetConnectTimeOut(s_template, 3 * 1000 * 1000);
+    sceHttpSetResolveTimeOut(s_template, 15 * 1000 * 1000);
+    sceHttpSetConnectTimeOut(s_template, 15 * 1000 * 1000);
     sceHttpSetSendTimeOut(s_template, 5 * 1000 * 1000);
-    sceHttpSetRecvTimeOut(s_template, 10 * 1000 * 1000);
+    sceHttpSetRecvTimeOut(s_template, 20 * 1000 * 1000);
     // github.com answers with ~6 KB of headers (content security policy), above the default limit.
     sceHttpSetResponseHeaderMaxSize(s_template, 64 * 1024);
     sceHttpSetAutoRedirect(s_template, SCE_FALSE);   // redirects to another host: followed in download()

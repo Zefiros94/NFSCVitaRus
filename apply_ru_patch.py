@@ -112,6 +112,18 @@ ok6 = patch_file('src/launcher/update.cpp', [
         ssl_patch_old,
         ssl_patch_new,
         'sceHttpsSetSslCallback'
+    ),
+    (
+        'Увеличение таймаута DNS до 15 сек',
+        'sceHttpSetResolveTimeOut(s_template, 3 * 1000 * 1000);',
+        'sceHttpSetResolveTimeOut(s_template, 15 * 1000 * 1000);',
+        '15 * 1000 * 1000'
+    ),
+    (
+        'Увеличение таймаута соединения до 15 сек',
+        'sceHttpSetConnectTimeOut(s_template, 3 * 1000 * 1000);',
+        'sceHttpSetConnectTimeOut(s_template, 15 * 1000 * 1000);',
+        None
     )
 ])
 
