@@ -96,7 +96,7 @@ ssl_patch_new = '''    const int conn = sceHttpCreateConnectionWithURL(s_templat
     if (conn >= 0)
     {
         sceHttpsDisableOption(SCE_HTTPS_FLAG_SERVER_VERIFY | SCE_HTTPS_FLAG_CN_CHECK | SCE_HTTPS_FLAG_KNOWN_CA_CHECK);
-        sceHttpsSetSslCallback(conn, [](unsigned int, SceHttpsData * const *, int, void *) -> int { return 0; }, nullptr);
+        sceHttpsSetSslCallback(conn, [](unsigned int, void * const *, int, void *) -> int { return 0; }, nullptr);
     }
     if (conn < 0)'''
 

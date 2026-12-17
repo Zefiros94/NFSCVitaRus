@@ -127,8 +127,7 @@ bool netStart()
     sceHttpSetRecvTimeOut(s_template, 10 * 1000 * 1000);
     // github.com answers with ~6 KB of headers (content security policy), above the default limit.
     sceHttpSetResponseHeaderMaxSize(s_template, 64 * 1024);
-    sceHttpSetAutoRedirect(s_template, SCE_FALSE);
-    sceHttpsDisableOption(SCE_HTTPS_FLAG_SERVER_VERIFY);   // redirects to another host: followed in download()
+    sceHttpSetAutoRedirect(s_template, SCE_FALSE);   // redirects to another host: followed in download()
     return true;
 }
 
@@ -144,7 +143,10 @@ bool download(const std::string& firstUrl, std::vector<uint8_t>& out,
         return false;
     const int conn = sceHttpCreateConnectionWithURL(s_template, url.c_str(), SCE_TRUE);
     if (conn >= 0)
-        sceHttpsDisableOptionPrivate(conn, SCE_HTTPS_FLAG_SERVER_VERIFY);
+    {
+        sceHttpsDisableOption(SCE_HTTPS_FLAG_SERVER_VERIFY | SCE_HTTPS_FLAG_CN_CHECK | SCE_HTTPS_FLAG_KNOWN_CA_CHECK);
+        sceHttpsSetSslCallback(conn, [](unsigned int, void * const *, int, void *) -> int { return 0; }, nullptr);
+    }
     if (conn < 0)
     {
         pf::logError("update: connection to %s failed 0x%08x", url.c_str(), unsigned(conn));
