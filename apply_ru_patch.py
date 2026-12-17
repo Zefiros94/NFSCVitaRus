@@ -90,27 +90,18 @@ ok5 = patch_file('src/lib/winapi/kernel32.cpp', [
     ('Таблица CP1251 в MultiByteToWideChar', old_mb, new_mb, 'cp1251_high')
 ])
 
-# 5. Отключение проверки обновлений с GitHub (update_check=off по умолчанию)
-ok6 = patch_file('src/launcher/main.cpp', [
+# 5. Перенаправление проверки обновлений на форк Zefiros94/NFSCVitaRus
+ok6 = patch_file('src/launcher/update.cpp', [
     (
-        'Отключение update_check по умолчанию в лаунчере',
-        '    bool enabled = true, force = false;\n    if (pf::cfgfile::find(cfgText, "update_check", &value) && !pf::cfgfile::parseBool(value.c_str(), &enabled))\n        enabled = true;',
-        '    bool enabled = false, force = false;\n    if (pf::cfgfile::find(cfgText, "update_check", &value) && !pf::cfgfile::parseBool(value.c_str(), &enabled))\n        enabled = false;',
-        'bool enabled = false, force = false;'
-    )
-])
-
-ok7 = patch_file('src/platform/settings_table.cpp', [
-    (
-        'Отключение update_check по умолчанию в таблице настроек',
-        'BOOL("update_check", General, 1,',
-        'BOOL("update_check", General, 0,',
-        'BOOL("update_check", General, 0,'
+        'URL релизов на форк Zefiros94/NFSCVitaRus',
+        'Swisha33/NFSCVita/releases',
+        'Zefiros94/NFSCVitaRus/releases',
+        'Zefiros94/NFSCVitaRus/releases'
     )
 ])
 
 print("-" * 50)
-if all([ok1, ok2, ok3, ok4, ok5, ok6, ok7]):
+if all([ok1, ok2, ok3, ok4, ok5, ok6]):
     print("ГОТОВО: Все патчи успешно применены! Можно запускать сборку VPK.")
 else:
     print("ВНИМАНИЕ: Некоторые патчи не применились (см. [WARNING] выше). Не собирайте VPK до исправления.")

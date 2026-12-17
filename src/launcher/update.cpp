@@ -24,7 +24,7 @@ namespace updater
 namespace
 {
 
-const char* const ReleasesUrl = "https://api.github.com/repos/Swisha33/NFSCVita/releases?per_page=5";
+const char* const ReleasesUrl = "https://api.github.com/repos/Zefiros94/NFSCVitaRus/releases?per_page=5";
 const char* const UpdateFolder = "ux0:data/NFSCVITA/update";
 int s_template = -1;
 
