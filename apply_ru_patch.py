@@ -90,7 +90,7 @@ ok5 = patch_file('src/lib/winapi/kernel32.cpp', [
     ('Таблица CP1251 в MultiByteToWideChar', old_mb, new_mb, 'cp1251_high')
 ])
 
-# 5. Настройка апдейтера на форк Zefiros94/NFSCVitaRus + отключение sceHttpsLoadCert + SSL callback
+# 5. Настройка апдейтера на форк Zefiros94/NFSCVitaRus + SSL callback на conn и req
 cert_block = '''        int r = sceHttpsLoadCert(2, pemList, nullptr, nullptr);
         if (r < 0)
         {
@@ -102,22 +102,31 @@ cert_block = '''        int r = sceHttpsLoadCert(2, pemList, nullptr, nullptr);
 tpl_old = '''    sceHttpSetResolveTimeOut(s_template, 3 * 1000 * 1000);
     sceHttpSetConnectTimeOut(s_template, 3 * 1000 * 1000);
     sceHttpSetSendTimeOut(s_template, 5 * 1000 * 1000);
-    sceHttpSetRecvTimeOut(s_template, 10 * 1000 * 1000);
-    // github.com answers with ~6 KB of headers (content security policy), above the default limit.
-    sceHttpSetResponseHeaderMaxSize(s_template, 64 * 1024);
-    sceHttpSetAutoRedirect(s_template, SCE_FALSE);   // redirects to another host: followed in download()
-    return true;'''
+    sceHttpSetRecvTimeOut(s_template, 10 * 1000 * 1000);'''
 
 tpl_new = '''    sceHttpSetResolveTimeOut(s_template, 15 * 1000 * 1000);
     sceHttpSetConnectTimeOut(s_template, 15 * 1000 * 1000);
     sceHttpSetSendTimeOut(s_template, 5 * 1000 * 1000);
-    sceHttpSetRecvTimeOut(s_template, 20 * 1000 * 1000);
-    // github.com answers with ~6 KB of headers (content security policy), above the default limit.
-    sceHttpSetResponseHeaderMaxSize(s_template, 64 * 1024);
-    sceHttpSetAutoRedirect(s_template, SCE_FALSE);   // redirects to another host: followed in download()
-    sceHttpsDisableOption(SCE_HTTPS_FLAG_SERVER_VERIFY | SCE_HTTPS_FLAG_CN_CHECK | SCE_HTTPS_FLAG_KNOWN_CA_CHECK);
-    sceHttpsSetSslCallback(s_template, [](unsigned int, void * const *, int, void *) -> int { return 0; }, nullptr);
-    return true;'''
+    sceHttpSetRecvTimeOut(s_template, 20 * 1000 * 1000);'''
+
+conn_old = '''    const int conn = sceHttpCreateConnectionWithURL(s_template, url.c_str(), SCE_TRUE);
+    if (conn < 0)'''
+
+conn_new = '''    sceHttpsDisableOption(SCE_HTTPS_FLAG_SERVER_VERIFY | SCE_HTTPS_FLAG_CN_CHECK | SCE_HTTPS_FLAG_KNOWN_CA_CHECK);
+    const int conn = sceHttpCreateConnectionWithURL(s_template, url.c_str(), SCE_TRUE);
+    if (conn >= 0)
+        sceHttpsSetSslCallback(conn, [](unsigned int, void * const *, int, void *) -> int { return 0; }, nullptr);
+    if (conn < 0)'''
+
+req_old = '''    if (req >= 0)
+    {
+        sceHttpAddRequestHeader(req, "Accept", "*/*", SCE_HTTP_HEADER_ADD);'''
+
+req_new = '''    if (req >= 0)
+    {
+        sceHttpsSetSslCallback(req, [](unsigned int, void * const *, int, void *) -> int { return 0; }, nullptr);
+        sceHttpAddRequestHeader(req, "Accept", "*/*", SCE_HTTP_HEADER_ADD);
+        sceHttpAddRequestHeader(req, "User-Agent", "NFSCVita-Updater", SCE_HTTP_HEADER_ADD);'''
 
 ok6 = patch_file('src/launcher/update.cpp', [
     (
@@ -133,16 +142,22 @@ ok6 = patch_file('src/launcher/update.cpp', [
         '(void)pemList; (void)derList;'
     ),
     (
-        'Настройка таймаутов и SSL callback на s_template',
+        'Увеличение таймаутов соединения до 15-20 сек',
         tpl_old,
         tpl_new,
-        'sceHttpsSetSslCallback(s_template'
+        '15 * 1000 * 1000'
     ),
     (
-        'Добавление User-Agent для GitHub API',
-        'sceHttpAddRequestHeader(req, "Accept", "*/*", SCE_HTTP_HEADER_ADD);',
-        'sceHttpAddRequestHeader(req, "Accept", "*/*", SCE_HTTP_HEADER_ADD);\n        sceHttpAddRequestHeader(req, "User-Agent", "NFSCVita-Updater", SCE_HTTP_HEADER_ADD);',
-        'User-Agent'
+        'SSL callback на conn и отключение флагов проверки CA',
+        conn_old,
+        conn_new,
+        'sceHttpsSetSslCallback(conn'
+    ),
+    (
+        'SSL callback на req и User-Agent для GitHub API',
+        req_old,
+        req_new,
+        'sceHttpsSetSslCallback(req'
     )
 ])
 
