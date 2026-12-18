@@ -48,7 +48,7 @@ ok3 = patch_file('src/nfsc/main.cpp', [
         'Исправление пути реестра (один Electronic Arts)',
         '"Software\\\\Electronic Arts\\\\Electronic Arts\\\\Need for Speed Carbon"',
         '"Software\\\\Electronic Arts\\\\Need for Speed Carbon"',
-        'Need for Speed Carbon\"'
+        'Need for Speed Carbon"'
     )
 ])
 
@@ -90,7 +90,7 @@ ok5 = patch_file('src/lib/winapi/kernel32.cpp', [
     ('Таблица CP1251 в MultiByteToWideChar', old_mb, new_mb, 'cp1251_high')
 ])
 
-# 5. Настройка апдейтера на форк Zefiros94/NFSCVitaRus (сохраняя оригинальные сертификаты автора!)
+# 5. Настройка апдейтера на форк Zefiros94/NFSCVitaRus
 ok6 = patch_file('src/launcher/update.cpp', [
     (
         'URL релизов на форк Zefiros94/NFSCVitaRus',
@@ -112,8 +112,37 @@ ok6 = patch_file('src/launcher/update.cpp', [
     )
 ])
 
+# 6. Резерв 12 МБ phycont в gxm_render.cpp для аппаратного видеодекодера в 960x544
+phy_old = '    SceUID uid = allocChunk(m_name, m_type, &size, minimum);'
+phy_new = '''    SceUID uid = -1;
+    bool skipPhycont = false;
+    if (phycont)
+    {
+        static constexpr uint32_t PhycontFloor = 12u * 1024u * 1024u;
+        SceKernelFreeMemorySizeInfo pinfo;
+        memset(&pinfo, 0, sizeof(pinfo));
+        pinfo.size = sizeof(pinfo);
+        const uint32_t freePhy = sceKernelGetFreeMemorySize(&pinfo) >= 0 && pinfo.size_phycont > 0
+                               ? uint32_t(pinfo.size_phycont) : 0u;
+        if (freePhy < PhycontFloor + minimum)
+            skipPhycont = true;
+        else if (freePhy < PhycontFloor + size)
+            size = (freePhy - PhycontFloor) & ~4095u;
+    }
+    if (!skipPhycont)
+        uid = allocChunk(m_name, m_type, &size, minimum);'''
+
+ok7 = patch_file('src/platform/gxm/gxm_render.cpp', [
+    (
+        'Резерв 12 МБ phycont для аппаратного декодера видео в 960x544',
+        phy_old,
+        phy_new,
+        'PhycontFloor'
+    )
+])
+
 print("-" * 50)
-if all([ok1, ok2, ok3, ok4, ok5, ok6]):
+if all([ok1, ok2, ok3, ok4, ok5, ok6, ok7]):
     print("ГОТОВО: Все патчи успешно применены! Можно запускать сборку VPK.")
 else:
     print("ВНИМАНИЕ: Некоторые патчи не применились (см. [WARNING] выше). Не собирайте VPK до исправления.")

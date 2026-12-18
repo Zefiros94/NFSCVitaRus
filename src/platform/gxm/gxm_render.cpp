@@ -344,7 +344,23 @@ bool GpuHeap::addChunk(uint32_t minimum)
     uint32_t size = wanted;
     const bool timed = perf::hitch();
     const uint32_t start = timed ? perf::now() : 0;
-    SceUID uid = allocChunk(m_name, m_type, &size, minimum);
+    SceUID uid = -1;
+    bool skipPhycont = false;
+    if (phycont)
+    {
+        static constexpr uint32_t PhycontFloor = 12u * 1024u * 1024u;
+        SceKernelFreeMemorySizeInfo pinfo;
+        memset(&pinfo, 0, sizeof(pinfo));
+        pinfo.size = sizeof(pinfo);
+        const uint32_t freePhy = sceKernelGetFreeMemorySize(&pinfo) >= 0 && pinfo.size_phycont > 0
+                               ? uint32_t(pinfo.size_phycont) : 0u;
+        if (freePhy < PhycontFloor + minimum)
+            skipPhycont = true;
+        else if (freePhy < PhycontFloor + size)
+            size = (freePhy - PhycontFloor) & ~4095u;
+    }
+    if (!skipPhycont)
+        uid = allocChunk(m_name, m_type, &size, minimum);
     if (uid < 0 && phycont)
     {
         // The physically contiguous pool is small (26 MB free at startup): video memory next, main memory last.
