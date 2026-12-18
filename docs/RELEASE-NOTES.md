@@ -1,14 +1,31 @@
 # Release notes
 
+## v0.8.3 — Clean Sweep (pre-release)
+
+**Two more causes of freezes in races with many AI cars are fixed.** Update from the launcher, or install the new
+`NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings stay. Required plugins as
+before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
+
+### Fixed
+- **Freezes in races with many AI cars (two more places).** After the fix in v0.8.2, a check of everything the
+  drawing thread and the game thread share found two more spots where both could change the same data at once: a
+  second list of nearby track areas, and the list of car models that the drawing thread walks when a car appears.
+  Both are now used by one thread at a time. 6 races with 7 AI cars: none froze; no fps cost.
+- **Launcher:** when an update stops (download, check or install), `launcher.log` now says why.
+
+### For testers
+- `timeline=on` (with `timing_log=on`) records what every thread does during 30 s of a race into
+  `ux0:data/NFSCVITA/timeline.bin`; `tools/timeline.py` in the repository turns it into a trace.
+
 ## v0.8.2 — Steady Grid (pre-release)
 
 **Races no longer freeze, loading while driving stutters less, and the launcher can update the game.** Install the
 new `NFSCVita.vpk` over the old one with VitaShell; your game files, saves and settings stay. Required plugins as
 before: CapUnlocker, PSVshell (CPU at 500 MHz) and DMR.
 
-> **Not tested on a Vita yet:** this release build has not run on a Vita. The freeze fix was tested in a development
-> build (6 races with 7 AI cars, none froze). Please report any problems in an issue, with
-> `ux0:data/NFSCVITA/nfscvita.log`.
+> **Tested on a Vita (2026-12-17):** this release build ran a 150 s free roam at 29.8 fps with no errors. The freeze
+> fix was tested in 12 races with 7 AI cars in development builds, none froze. Please report any problems
+> in an issue, with `ux0:data/NFSCVITA/nfscvita.log`.
 
 ### Fixed
 - **Freeze in races with many AI cars.** The drawing thread and the game thread both reordered the game's list of
