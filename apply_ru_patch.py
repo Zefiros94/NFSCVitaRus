@@ -48,7 +48,7 @@ ok3 = patch_file('src/nfsc/main.cpp', [
         'Исправление пути реестра (один Electronic Arts)',
         '"Software\\\\Electronic Arts\\\\Electronic Arts\\\\Need for Speed Carbon"',
         '"Software\\\\Electronic Arts\\\\Need for Speed Carbon"',
-        None
+        'Need for Speed Carbon\"'
     )
 ])
 
@@ -108,7 +108,7 @@ ok6 = patch_file('src/launcher/update.cpp', [
         'Увеличение таймаута соединения до 15 сек',
         'sceHttpSetConnectTimeOut(s_template, 3 * 1000 * 1000);',
         'sceHttpSetConnectTimeOut(s_template, 15 * 1000 * 1000);',
-        None
+        'sceHttpSetConnectTimeOut(s_template, 15 * 1000 * 1000);'
     )
 ])
 
