@@ -1,4 +1,4 @@
-﻿# NFSCVita - Need for Speed Carbon (static recompilation) -> PS Vita. ELF -> SELF -> VPK. Based on UG1VITA.
+# NFSCVita - Need for Speed Carbon (static recompilation) -> PS Vita. ELF -> SELF -> VPK. Based on UG1VITA.
 cmake_minimum_required(VERSION 3.16)
 
 option(NFSU_RUNTIME_CHECK "Only compile the runtime sources that build without the generated code (CI)" OFF)
@@ -39,8 +39,8 @@ endif()
 
 set(VITA_APP_NAME "NFS Carbon")
 set(VITA_TITLEID  "NFSCVITA0")
-set(NFSU_VERSION  "0.8.3.4")
-set(VITA_VERSION  "00.83")
+set(NFSU_VERSION  "0.8.4")
+set(VITA_VERSION  "00.84")
 
 option(NFSU_LOG_DEBUG        "Verbose runtime logging" OFF)
 option(NFSC_CENSUS           "Memory census of the display call (include/census.h; slow, for analysis)" OFF)
