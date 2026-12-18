@@ -229,9 +229,9 @@ ok9 = patch_file('include/platform/mp4.h', [
 ])
 
 ok10 = patch_file('src/platform/video.cpp', [
-    ('Заголовок psp2/io/fcntl.h в video.cpp', '#include <psp2/kernel/sysmem.h>', '#include <psp2/io/fcntl.h>\n#include <psp2/kernel/sysmem.h>', 'psp2/io/fcntl.h'),
+    ('Заголовки lib/file.h и psp2/io/fcntl.h в video.cpp', '#include <psp2/kernel/sysmem.h>', '#include <lib/file.h>\n#include <psp2/io/fcntl.h>\n#include <psp2/kernel/sysmem.h>', 'psp2/io/fcntl.h'),
     ('Поле SceUID file в video.cpp', 'FILE* file = nullptr;', 'SceUID file = -1;', 'SceUID file = -1;'),
-    ('sceIoOpen в video.cpp', '    file = fopen(path, "rb");\n    if (!file)\n        return false;', '    file = sceIoOpen(path, SCE_O_RDONLY, 0);\n    if (file < 0)\n    {\n        pf::logError("video: sceIoOpen %s failed: 0x%08X", path, unsigned(file));\n        return false;\n    }', 'sceIoOpen(path'),
+    ('sceIoOpen в video.cpp', '    file = fopen(path, "rb");\n    if (!file)\n        return false;', '    for (int attempt = 0; attempt < 8; ++attempt)\n    {\n        file = sceIoOpen(path, SCE_O_RDONLY, 0);\n        if (file >= 0 || unsigned(file) != 0x80010018u || !win32::File::parkIdle())\n            break;\n    }\n    if (file < 0)\n    {\n        pf::logError("video: sceIoOpen %s failed: 0x%08X", path, unsigned(file));\n        return false;\n    }', 'sceIoOpen(path'),
     ('sceIoRead в video.cpp', '        if (fseek(file, long(track.offsets[i]), SEEK_SET) != 0 || fread(sample.data(), 1, sample.size(), file) != sample.size())\n            break;', '        if (sceIoLseek(file, SceOff(track.offsets[i]), SCE_SEEK_SET) < 0 || sceIoRead(file, sample.data(), SceSize(sample.size())) != int(sample.size()))\n            break;', 'sceIoLseek(file'),
     ('sceIoClose в video.cpp', '    if (file)\n        fclose(file);\n    file = nullptr;', '    if (file >= 0)\n        sceIoClose(file);\n    file = -1;', 'sceIoClose(file)')
 ])

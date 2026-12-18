@@ -39,7 +39,7 @@ endif()
 
 set(VITA_APP_NAME "NFS Carbon")
 set(VITA_TITLEID  "NFSCVITA0")
-set(NFSU_VERSION  "0.8.3.2")
+set(NFSU_VERSION  "0.8.3.3")
 set(VITA_VERSION  "00.83")
 
 option(NFSU_LOG_DEBUG        "Verbose runtime logging" OFF)

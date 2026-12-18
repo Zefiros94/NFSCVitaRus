@@ -1,5 +1,6 @@
 // Vita video decoding: MP4 samples to the hardware H.264 decoder (SceVideodec) on a worker thread, frames queued.
 
+#include <lib/file.h>
 #include <platform/video.h>
 #include <platform/cores.h>
 #include <platform/log.h>
@@ -131,7 +132,12 @@ int threadMain(void* argument)
 
 bool Stream::start(const char* path)
 {
-    file = sceIoOpen(path, SCE_O_RDONLY, 0);
+    for (int attempt = 0; attempt < 8; ++attempt)
+    {
+        file = sceIoOpen(path, SCE_O_RDONLY, 0);
+        if (file >= 0 || unsigned(file) != 0x80010018u || !win32::File::parkIdle())
+            break;
+    }
     if (file < 0)
     {
         pf::logError("video: sceIoOpen %s failed: 0x%08X", path, unsigned(file));
