@@ -1,4 +1,4 @@
-// Direct3D frames on SceGxm: GPU heaps, resources, frame slots and scene drawing (gxm_render.h).
+﻿// Direct3D frames on SceGxm: GPU heaps, resources, frame slots and scene drawing (gxm_render.h).
 
 #include "gxm_render.h"
 #include <platform/config.h>
@@ -348,7 +348,7 @@ bool GpuHeap::addChunk(uint32_t minimum)
     bool skipPhycont = false;
     if (phycont)
     {
-        static constexpr uint32_t PhycontFloor = 12u * 1024u * 1024u;
+        static constexpr uint32_t PhycontFloor = 16u * 1024u * 1024u;
         SceKernelFreeMemorySizeInfo pinfo;
         memset(&pinfo, 0, sizeof(pinfo));
         pinfo.size = sizeof(pinfo);
