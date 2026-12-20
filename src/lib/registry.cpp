@@ -1,8 +1,10 @@
 #include <lib/registry.h>
+#include <lib/file.h>
 #include <lib/guest.h>
 #include <platform/log.h>
 #include <platform/sync.h>
 #include <cstdio>
+#include <psp2/io/fcntl.h>
 #include <cstring>
 #include <memory>
 #include <strings.h>
@@ -84,36 +86,71 @@ std::string pathOf(const Key* key)
 }
 
 // One section per key with values: "[path]", then "name<TAB>type<TAB>hex bytes" lines.
-void writeKey(FILE* file, const Key* key)
+void writeKey(std::string& out, const Key* key)
 {
     if (!key->values.empty())
     {
-        fprintf(file, "[%s]\n", pathOf(key).c_str());
+        out += "[" + pathOf(key) + "]\n";
+        char hex[3];
         for (const Value& v : key->values)
         {
-            fprintf(file, "%s\t%u\t", v.name.c_str(), unsigned(v.type));
+            char head[32];
+            snprintf(head, sizeof(head), "\t%u\t", unsigned(v.type));
+            out += v.name;
+            out += head;
             for (x86::reg8 b : v.data)
-                fprintf(file, "%02x", b);
-            fputc('\n', file);
+            {
+                snprintf(hex, sizeof(hex), "%02x", b);
+                out += hex;
+            }
+            out += '\n';
         }
     }
     for (const std::unique_ptr<Key>& k : key->children)
-        writeKey(file, k.get());
+        writeKey(out, k.get());
 }
+
+// Written with sceIo, not newlib's fopen: fopen("w") failed in races (20 times in a row when Options were left from
+// the pause menu, vita_challenge_medium_1219.log), so settings changed in a race were lost. A failed write logs the
+// SCE error code once per run of failures; the next save writes the whole tree again.
+unsigned s_failedSaves = 0;
 
 void save()
 {
     if (s_path.empty())
         return;
-    FILE* file = fopen(s_path.c_str(), "w");
-    if (!file)
+    std::string out;
+    for (const Key& root : s_roots)
+        writeKey(out, &root);
+    // Too many open files (0x80010018, as the NFSCVitaRus fork found for movies): close an idle game file and retry.
+    SceUID fd = -1;
+    for (int attempt = 0; attempt < 8; ++attempt)
     {
-        pf::logError("registry: cannot write %s", s_path.c_str());
+        fd = sceIoOpen(s_path.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+        if (fd >= 0 || unsigned(fd) != 0x80010018u || !File::parkIdle())
+            break;
+    }
+    int written = fd;
+    if (fd >= 0)
+    {
+        written = sceIoWrite(fd, out.data(), out.size());
+        sceIoClose(fd);
+    }
+    if (fd < 0 || written != int(out.size()))
+    {
+        if (s_failedSaves++ == 0)
+            pf::logError("registry: cannot write %s (%s 0x%08x, %u bytes)", s_path.c_str(),
+                         fd < 0 ? "open" : "write", unsigned(written), unsigned(out.size()));
         return;
     }
-    for (const Key& root : s_roots)
-        writeKey(file, &root);
-    fclose(file);
+    static unsigned s_saves = 0;
+    if (++s_saves == 1 || s_saves % 20 == 0)
+        pf::logInfo("registry: save %u written (%u bytes)", s_saves, unsigned(out.size()));
+    if (s_failedSaves)
+    {
+        pf::logInfo("registry: %s written again after %u failed saves", s_path.c_str(), s_failedSaves);
+        s_failedSaves = 0;
+    }
 }
 
 void store(Key* key, const std::string& name, x86::reg32 type, const void* data, x86::reg32 size)

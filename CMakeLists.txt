@@ -39,8 +39,8 @@ endif()
 
 set(VITA_APP_NAME "NFS Carbon")
 set(VITA_TITLEID  "NFSCVITA0")
-set(NFSU_VERSION  "0.8.5")
-set(VITA_VERSION  "00.85")
+set(NFSU_VERSION  "0.8.6")
+set(VITA_VERSION  "00.86")
 
 option(NFSU_LOG_DEBUG        "Verbose runtime logging" OFF)
 option(NFSC_CENSUS           "Memory census of the display call (include/census.h; slow, for analysis)" OFF)
@@ -198,6 +198,7 @@ target_link_libraries(NFSCVita.elf
   SceSysmem_stub
   SceProcessmgr_stub
   SceVideodec_stub
+  SceKernelDmacMgr_stub
   SceSysmodule_stub
   c
   m
