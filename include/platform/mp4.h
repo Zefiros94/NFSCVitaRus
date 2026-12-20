@@ -4,7 +4,7 @@
 // Minimal MP4 reader: the first H.264 video track's sizes, sample positions and parameter sets.
 
 #include <cstdint>
-#include <psp2/types.h>
+#include <cstdio>
 #include <vector>
 
 namespace pf { namespace mp4
@@ -21,7 +21,7 @@ struct Track
 };
 
 // False (logged) when the file is not an MP4 with an H.264 video track.
-bool open(SceUID file, Track* track);
+bool open(FILE* file, Track* track);
 
 }}
 

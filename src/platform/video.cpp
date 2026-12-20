@@ -10,8 +10,6 @@
 
 #include <psp2/kernel/dmac.h>
 #include <psp2/kernel/processmgr.h>
-#include <lib/file.h>
-#include <psp2/io/fcntl.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/sysmodule.h>
 #include <psp2/videodec.h>
@@ -198,7 +196,7 @@ class Stream
 public:
     Stream() : filled("video filled", 0), freed("video freed", Slots) {}
 
-    SceUID file = -1;
+    FILE* file = nullptr;
     mp4::Track track;
     Info info;
     Decoder dec;
@@ -387,7 +385,7 @@ void Stream::run()
     for (size_t i = 0; i < track.sizes.size() && !stop.load(); ++i)
     {
         sample.resize(track.sizes[i]);
-        if (sceIoLseek(file, SceOff(track.offsets[i]), SCE_SEEK_SET) < 0 || sceIoRead(file, sample.data(), SceSize(sample.size())) != int(sample.size()))
+        if (fseek(file, long(track.offsets[i]), SEEK_SET) != 0 || fread(sample.data(), 1, sample.size(), file) != sample.size())
             break;
         size_t out = 0;
         if (i == 0)
@@ -473,9 +471,9 @@ void Stream::shutdown()
     }
     const bool had = dec.created;
     dec.destroy();
-    if (file >= 0)
-        sceIoClose(file);
-    file = -1;
+    if (file)
+        fclose(file);
+    file = nullptr;
     if (had || kept)
         pf::logInfo("video: shutdown %.1f ms, decoder %s", double(sceKernelGetProcessTimeWide() - t0) / 1000.0,
                     kept ? "kept for the next movie" : "freed");

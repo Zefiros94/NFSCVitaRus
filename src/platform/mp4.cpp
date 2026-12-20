@@ -1,7 +1,6 @@
 // Minimal MP4 reader: finds the H.264 video track in moov and lists its samples.
 
 #include <platform/mp4.h>
-#include <psp2/io/fcntl.h>
 #include <platform/log.h>
 
 #include <cstring>
@@ -175,22 +174,23 @@ bool readTrack(const Box& trak, Track* track)
 
 }
 
-bool open(SceUID file, Track* track)
+bool open(FILE* file, Track* track)
 {
-    const SceOff fileSize = sceIoLseek(file, 0, SCE_SEEK_END);
-    SceOff position = 0;
+    fseek(file, 0, SEEK_END);
+    const long long fileSize = ftell(file);
+    long long position = 0;
     std::vector<uint8_t> moov;
     while (position + 8 <= fileSize)
     {
         uint8_t header[16];
-        sceIoLseek(file, position, SCE_SEEK_SET);
-        if (sceIoRead(file, header, 8) != 8)
+        fseek(file, long(position), SEEK_SET);
+        if (fread(header, 1, 8, file) != 8)
             break;
         uint64_t size = be32(header);
         size_t headerSize = 8;
         if (size == 1)
         {
-            if (sceIoRead(file, header + 8, 8) != 8)
+            if (fread(header + 8, 1, 8, file) != 8)
                 break;
             size = be64(header + 8);
             headerSize = 16;
@@ -199,17 +199,17 @@ bool open(SceUID file, Track* track)
         {
             size = uint64_t(fileSize - position);
         }
-        if (size < headerSize || position + (SceOff)size > fileSize)
+        if (size < headerSize || position + (long long)size > fileSize)
             break;
         if (be32(header + 4) == fourcc("moov"))
         {
             moov.resize(size_t(size) - headerSize);
-            sceIoLseek(file, position + SceOff(headerSize), SCE_SEEK_SET);
-            if (sceIoRead(file, moov.data(), SceSize(moov.size())) != int(moov.size()))
+            fseek(file, long(position + headerSize), SEEK_SET);
+            if (fread(moov.data(), 1, moov.size(), file) != moov.size())
                 moov.clear();
             break;
         }
-        position += (SceOff)size;
+        position += (long long)size;
     }
     if (moov.empty())
     {
