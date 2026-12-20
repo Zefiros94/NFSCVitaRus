@@ -207,102 +207,104 @@ ok7 = patch_file('src/platform/gxm/gxm_render.cpp', [
 ])
 
 
-# 7. Использование sceIoOpen вместо fopen для MP4-роликов (обход лимита FILE* при 100+ открытых файлах)
-old_mp4_fn = """bool open(FILE* file, Track* track)
-{
-    fseek(file, 0, SEEK_END);
-    const long long fileSize = ftell(file);
-    long long position = 0;
-    std::vector<uint8_t> moov;
-    while (position + 8 <= fileSize)
-    {
-        uint8_t header[16];
-        fseek(file, long(position), SEEK_SET);
-        if (fread(header, 1, 8, file) != 8)
-            break;
-        uint64_t size = be32(header);
-        size_t headerSize = 8;
-        if (size == 1)
-        {
-            if (fread(header + 8, 1, 8, file) != 8)
-                break;
-            size = be64(header + 8);
-            headerSize = 16;
-        }
-        else if (size == 0)
-        {
-            size = uint64_t(fileSize - position);
-        }
-        if (size < headerSize || position + (long long)size > fileSize)
-            break;
-        if (be32(header + 4) == fourcc("moov"))
-        {
-            moov.resize(size_t(size) - headerSize);
-            fseek(file, long(position + headerSize), SEEK_SET);
-            if (fread(moov.data(), 1, moov.size(), file) != moov.size())
-                moov.clear();
-            break;
-        }
-        position += (long long)size;
-    }"""
-
-new_mp4_fn = """bool open(SceUID file, Track* track)
-{
-    const SceOff fileSize = sceIoLseek(file, 0, SCE_SEEK_END);
-    SceOff position = 0;
-    std::vector<uint8_t> moov;
-    while (position + 8 <= fileSize)
-    {
-        uint8_t header[16];
-        sceIoLseek(file, position, SCE_SEEK_SET);
-        if (sceIoRead(file, header, 8) != 8)
-            break;
-        uint64_t size = be32(header);
-        size_t headerSize = 8;
-        if (size == 1)
-        {
-            if (sceIoRead(file, header + 8, 8) != 8)
-                break;
-            size = be64(header + 8);
-            headerSize = 16;
-        }
-        else if (size == 0)
-        {
-            size = uint64_t(fileSize - position);
-        }
-        if (size < headerSize || position + (SceOff)size > fileSize)
-            break;
-        if (be32(header + 4) == fourcc("moov"))
-        {
-            moov.resize(size_t(size) - headerSize);
-            sceIoLseek(file, position + SceOff(headerSize), SCE_SEEK_SET);
-            if (sceIoRead(file, moov.data(), SceSize(moov.size())) != int(moov.size()))
-                moov.clear();
-            break;
-        }
-        position += (SceOff)size;
-    }"""
-
-ok8 = patch_file('src/platform/mp4.cpp', [
-    ('Заголовок psp2/io/fcntl.h в mp4.cpp', '#include <platform/mp4.h>', '#include <platform/mp4.h>\n#include <psp2/io/fcntl.h>', 'psp2/io/fcntl.h'),
-    ('Замена FILE* на SceUID в mp4.cpp', old_mp4_fn, new_mp4_fn, 'bool open(SceUID file, Track* track)')
-])
-
-ok9 = patch_file('include/platform/mp4.h', [
-    ('Заголовок psp2/types.h в mp4.h', '#include <cstdio>', '#include <psp2/types.h>', 'psp2/types.h'),
-    ('Замена FILE* на SceUID в mp4.h', 'bool open(FILE* file, Track* track);', 'bool open(SceUID file, Track* track);', 'bool open(SceUID file, Track* track);')
-])
-
-ok10 = patch_file('src/platform/video.cpp', [
-    ('Заголовки lib/file.h и psp2/io/fcntl.h в video.cpp', '#include <psp2/kernel/sysmem.h>', '#include <lib/file.h>\n#include <psp2/io/fcntl.h>\n#include <psp2/kernel/sysmem.h>', 'psp2/io/fcntl.h'),
-    ('Поле SceUID file в video.cpp', 'FILE* file = nullptr;', 'SceUID file = -1;', 'SceUID file = -1;'),
-    ('sceIoOpen в video.cpp', '    file = fopen(path, "rb");\n    if (!file)\n        return false;', '    for (int attempt = 0; attempt < 8; ++attempt)\n    {\n        file = sceIoOpen(path, SCE_O_RDONLY, 0);\n        if (file >= 0 || unsigned(file) != 0x80010018u || !win32::File::parkIdle())\n            break;\n    }\n    if (file < 0)\n    {\n        pf::logError("video: sceIoOpen %s failed: 0x%08X", path, unsigned(file));\n        return false;\n    }', 'sceIoOpen(path'),
-    ('sceIoRead в video.cpp', '        if (fseek(file, long(track.offsets[i]), SEEK_SET) != 0 || fread(sample.data(), 1, sample.size(), file) != sample.size())\n            break;', '        if (sceIoLseek(file, SceOff(track.offsets[i]), SCE_SEEK_SET) < 0 || sceIoRead(file, sample.data(), SceSize(sample.size())) != int(sample.size()))\n            break;', 'sceIoLseek(file'),
-    ('sceIoClose в video.cpp', '    if (file)\n        fclose(file);\n    file = nullptr;', '    if (file >= 0)\n        sceIoClose(file);\n    file = -1;', 'sceIoClose(file)')
-])
+# [UPSTREAMED в v0.8.6] Автор интегрировал этот фикс в официальный код:
+# # 7. Использование sceIoOpen вместо fopen для MP4-роликов (обход лимита FILE* при 100+ открытых файлах)
+# old_mp4_fn = """bool open(FILE* file, Track* track)
+# {
+#     fseek(file, 0, SEEK_END);
+#     const long long fileSize = ftell(file);
+#     long long position = 0;
+#     std::vector<uint8_t> moov;
+#     while (position + 8 <= fileSize)
+#     {
+#         uint8_t header[16];
+#         fseek(file, long(position), SEEK_SET);
+#         if (fread(header, 1, 8, file) != 8)
+#             break;
+#         uint64_t size = be32(header);
+#         size_t headerSize = 8;
+#         if (size == 1)
+#         {
+#             if (fread(header + 8, 1, 8, file) != 8)
+#                 break;
+#             size = be64(header + 8);
+#             headerSize = 16;
+#         }
+#         else if (size == 0)
+#         {
+#             size = uint64_t(fileSize - position);
+#         }
+#         if (size < headerSize || position + (long long)size > fileSize)
+#             break;
+#         if (be32(header + 4) == fourcc("moov"))
+#         {
+#             moov.resize(size_t(size) - headerSize);
+#             fseek(file, long(position + headerSize), SEEK_SET);
+#             if (fread(moov.data(), 1, moov.size(), file) != moov.size())
+#                 moov.clear();
+#             break;
+#         }
+#         position += (long long)size;
+#     }"""
+# 
+# new_mp4_fn = """bool open(SceUID file, Track* track)
+# {
+#     const SceOff fileSize = sceIoLseek(file, 0, SCE_SEEK_END);
+#     SceOff position = 0;
+#     std::vector<uint8_t> moov;
+#     while (position + 8 <= fileSize)
+#     {
+#         uint8_t header[16];
+#         sceIoLseek(file, position, SCE_SEEK_SET);
+#         if (sceIoRead(file, header, 8) != 8)
+#             break;
+#         uint64_t size = be32(header);
+#         size_t headerSize = 8;
+#         if (size == 1)
+#         {
+#             if (sceIoRead(file, header + 8, 8) != 8)
+#                 break;
+#             size = be64(header + 8);
+#             headerSize = 16;
+#         }
+#         else if (size == 0)
+#         {
+#             size = uint64_t(fileSize - position);
+#         }
+#         if (size < headerSize || position + (SceOff)size > fileSize)
+#             break;
+#         if (be32(header + 4) == fourcc("moov"))
+#         {
+#             moov.resize(size_t(size) - headerSize);
+#             sceIoLseek(file, position + SceOff(headerSize), SCE_SEEK_SET);
+#             if (sceIoRead(file, moov.data(), SceSize(moov.size())) != int(moov.size()))
+#                 moov.clear();
+#             break;
+#         }
+#         position += (SceOff)size;
+#     }"""
+# 
+# ok8 = patch_file('src/platform/mp4.cpp', [
+#     ('Заголовок psp2/io/fcntl.h в mp4.cpp', '#include <platform/mp4.h>', '#include <platform/mp4.h>\n#include <psp2/io/fcntl.h>', 'psp2/io/fcntl.h'),
+#     ('Замена FILE* на SceUID в mp4.cpp', old_mp4_fn, new_mp4_fn, 'bool open(SceUID file, Track* track)')
+# ])
+# 
+# ok9 = patch_file('include/platform/mp4.h', [
+#     ('Заголовок psp2/types.h в mp4.h', '#include <cstdio>', '#include <psp2/types.h>', 'psp2/types.h'),
+#     ('Замена FILE* на SceUID в mp4.h', 'bool open(FILE* file, Track* track);', 'bool open(SceUID file, Track* track);', 'bool open(SceUID file, Track* track);')
+# ])
+# 
+# ok10 = patch_file('src/platform/video.cpp', [
+#     ('Заголовки lib/file.h и psp2/io/fcntl.h в video.cpp', '#include <psp2/kernel/sysmem.h>', '#include <lib/file.h>\n#include <psp2/io/fcntl.h>\n#include <psp2/kernel/sysmem.h>', 'psp2/io/fcntl.h'),
+#     ('Поле SceUID file в video.cpp', 'FILE* file = nullptr;', 'SceUID file = -1;', 'SceUID file = -1;'),
+#     ('sceIoOpen в video.cpp', '    file = fopen(path, "rb");\n    if (!file)\n        return false;', '    for (int attempt = 0; attempt < 8; ++attempt)\n    {\n        file = sceIoOpen(path, SCE_O_RDONLY, 0);\n        if (file >= 0 || unsigned(file) != 0x80010018u || !win32::File::parkIdle())\n            break;\n    }\n    if (file < 0)\n    {\n        pf::logError("video: sceIoOpen %s failed: 0x%08X", path, unsigned(file));\n        return false;\n    }', 'sceIoOpen(path'),
+#     ('sceIoRead в video.cpp', '        if (fseek(file, long(track.offsets[i]), SEEK_SET) != 0 || fread(sample.data(), 1, sample.size(), file) != sample.size())\n            break;', '        if (sceIoLseek(file, SceOff(track.offsets[i]), SCE_SEEK_SET) < 0 || sceIoRead(file, sample.data(), SceSize(sample.size())) != int(sample.size()))\n            break;', 'sceIoLseek(file'),
+#     ('sceIoClose в video.cpp', '    if (file)\n        fclose(file);\n    file = nullptr;', '    if (file >= 0)\n        sceIoClose(file);\n    file = -1;', 'sceIoClose(file)')
+# ])
+# 
 
 print("-" * 50)
-if all([ok1, ok2, ok3, ok4, ok5, ok6, ok7, ok8, ok9, ok10]):
+if all([ok1, ok2, ok3, ok4, ok5, ok6, ok7]):
     print("ГОТОВО: Все патчи успешно применены! Можно запускать сборку VPK.")
 else:
     print("ВНИМАНИЕ: Некоторые патчи не применились (см. [WARNING] выше). Не собирайте VPK до исправления.")
