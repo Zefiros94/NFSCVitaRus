@@ -348,7 +348,7 @@ bool GpuHeap::addChunk(uint32_t minimum)
     bool skipPhycont = false;
     if (phycont)
     {
-        static constexpr uint32_t PhycontFloor = 16u * 1024u * 1024u;
+        static constexpr uint32_t PhycontFloor = 20u * 1024u * 1024u;
         SceKernelFreeMemorySizeInfo pinfo;
         memset(&pinfo, 0, sizeof(pinfo));
         pinfo.size = sizeof(pinfo);
