@@ -208,7 +208,7 @@ static void seedDefaults()
 {
     static const char language[] = "Russian";
     static const char installDir[] = "C:\\";
-    Key* carbon = find(root(HKEY_LOCAL_MACHINE), "Software\\Electronic Arts\\Electronic Arts\\Need for Speed Carbon",
+    Key* carbon = find(root(HKEY_LOCAL_MACHINE), "Software\\Electronic Arts\\Need for Speed Carbon",
                        true);
     setDefault(carbon, "Language", REG_SZ, language, sizeof(language));
     setDefault(carbon, "Install Dir", REG_SZ, installDir, sizeof(installDir));

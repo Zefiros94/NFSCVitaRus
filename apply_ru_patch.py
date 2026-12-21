@@ -62,9 +62,9 @@ ok4 = patch_file('src/lib/registry.cpp', [
     ),
     (
         'Исправление пути реестра в seedDefaults (один Electronic Arts)',
-        '"Software\\Electronic Arts\\Electronic Arts\\Need for Speed Carbon"',
-        '"Software\\Electronic Arts\\Need for Speed Carbon"',
-        'Need for Speed Carbon\"'
+        '"Software\\\\Electronic Arts\\\\Electronic Arts\\\\Need for Speed Carbon"',
+        '"Software\\\\Electronic Arts\\\\Need for Speed Carbon"',
+        '"Software\\\\Electronic Arts\\\\Need for Speed Carbon"'
     )
 ])
 
