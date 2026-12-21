@@ -65,7 +65,7 @@ Screenshots show Need for Speed Carbon, (c) Electronic Arts; they are here only 
 
 - Need for Speed Carbon for PC, **version 1.4**, installed (your own copy). The port is built against one exact
   `NFSC.exe` (unwrapped, 7,217,152 bytes, SHA-256
-  `baaaaec33873d4ba7e4dbae6a5212049ffdcf9679a35d865d7625b4189952fd3`), the same one the
+  `5079564ca702a0556c5da78981d938a790d16d551f4936b8c3241d6cfd8088fc (Russian PC v1.4)`), the same one the
   [Mac](https://github.com/vasist15-source/nfs-carbon-mac) and
   [Android](https://github.com/codepdbh/nfscarbonpc-androidevolved) ports require. The game checks it at start and
   closes with a message in the log if it differs.
