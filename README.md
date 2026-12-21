@@ -1,4 +1,4 @@
-<a id="readme-top"></a>
+﻿<a id="readme-top"></a>
 
 <div align="center">
 
@@ -242,7 +242,7 @@ in its Options menu and are kept between starts.
 | `frame_rate` | `30` (default), `60` | Frame cap |
 | `update_check` | `on` (default), `off` | At start (Wi-Fi only), look for a newer release on GitHub and offer to install it, see [Updates](#updates) |
 | `plugin_check` | `on` (default), `off` | Before the game starts, a message names any required plugin (CapUnlocker, PSVshell, DMR) missing from `*KERNEL` in the tai `config.txt` |
-| `language` | `auto` (default), `english`, `english_uk`, `french`, `german`, `italian`, `spanish`, `mexican`, `dutch`, `swedish`, `danish`, `finnish`, `polish`, `hungarian`, `czech` | Text language, see [Languages](#languages) |
+| `language` | `auto` (default), `russian`, `english`, `english_uk`, `french`, `german`, `italian`, `spanish`, `mexican`, `dutch`, `swedish`, `danish`, `finnish`, `polish`, `hungarian`, `czech` | Text language, see [Languages](#languages) |
 | `skip_movies` | `auto` (default), `on`, `off` | `auto` plays the movies once the `.mp4` copies are there, else skips them; see [Movies](#movies-optional) |
 | `audio_max_rate` | `24000` (default), up to `48000` | Mixing rate; higher sounds better and costs speed |
 | `button_prompts` | `console` (default), `pc` | The console prompts with PlayStation buttons in the menus once the icon file is there (see [button icons](#playstation-button-icons-in-the-menus-optional)); `pc` keeps the PC's keys |
