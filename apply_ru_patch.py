@@ -11,7 +11,7 @@ def patch_file(filepath, replacements):
 
     all_ok = True
     for desc, old_str, new_str, check_already in replacements:
-        if check_already and check_already in content:
+        if new_str in content:
             print(f"[OK] {filepath}: '{desc}' уже применён.")
             continue
         if old_str not in content:
