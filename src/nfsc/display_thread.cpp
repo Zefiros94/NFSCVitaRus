@@ -62,10 +62,13 @@ bool isGame(const x86::CPU& cpu);
 int depth();
 }
 
+void botAfterDisplay(win32::WinApplication* app, x86::CPU& cpu);     // main.cpp
+
 namespace sound
 {
 void enableAllocLock();     // sound_thread.cpp
 int allocWaitText(char* text, int size);
+bool holdsAllocLock(const x86::CPU& cpu);
 }
 
 namespace display
@@ -385,6 +388,13 @@ bool d3dGate(win32::WinApplication* app, x86::CPU& cpu, win32::MethodPtr method)
 
 }
 
+// Present hooks (main.cpp): true on the display thread of the overlap, where the test bot's guest calls must not run
+// (they go to the game thread's frame end instead, botAfterDisplay).
+bool presentOnDisplayThread(const x86::CPU& cpu)
+{
+    return s_overlapOn && onDisplayThread(cpu);
+}
+
 void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
 {
     if (!s_running.load(std::memory_order_acquire) || cpu.efs != s_gameBlock)
@@ -399,7 +409,7 @@ void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
         int depth;
         pf::perf::blocking(pf::perf::BlockOther);
         releaseAll(app, cpu, depth);
-        for (uint32_t slow = 1; !d.done->waitFor(2000000); ++slow)
+        for (uint32_t slow = 1; !d.done->waitFor(2000); ++slow)
             if (slow <= 3)
                 pf::logInfo("display_overlap: the game thread waits %u s at 0x%06x for the display call",
                             unsigned(slow * 2), unsigned(site));
@@ -487,6 +497,7 @@ bool beforeMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address
         barrier(app, cpu, 0x726310);
         s_started = false;
         overlapLine(app, pf::ticksUsLow());
+        botAfterDisplay(app, cpu);
         return false;
     case 0x5bb510:
         // A started call whose frame did not reach its end (another flow): wait for it.
@@ -513,6 +524,20 @@ void siteBarrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
         {
             ++s_logged;
             pf::logInfo("display_overlap: the display thread calls site 0x%06x", unsigned(site));
+        }
+        return;
+    }
+    // A caller inside an allocator body holds the allocator lock (0x477540 NewSlotPool flushes the pool it made
+    // through the site 0x46f470): waiting for the display call here would hang both threads as soon as that call
+    // allocates. Such a caller goes on, as at sound::barrier (the pool it flushes is the one it just made).
+    if (sound::holdsAllocLock(cpu))
+    {
+        if (s_running.load(std::memory_order_acquire) && cpu.efs == s_gameBlock)
+        {
+            static uint32_t s_passed = 0;
+            if (s_passed++ < 5 || s_passed % 500 == 0)
+                pf::logInfo("display_overlap: site 0x%06x reached inside an allocator while the display call runs: "
+                            "not waited for (%u times)", unsigned(site), unsigned(s_passed));
         }
         return;
     }
@@ -679,6 +704,32 @@ void sub_7a0590(win32::WinApplication* app, x86::CPU& cpu)
     const uint32_t t0 = pf::ticksUsLow();
     display::regionCall(app, cpu, &sub_7a0590_guest);
     display::auditCount(0, pf::ticksUsLow() - t0);
+}
+}
+
+// The front end's package list (FEngine object +0xd8: count +0xdc, first +0xe0, last +0xe4; links at package +4 and
+// +8). The display call's FEngine render 005f9e40 takes every package off the list, puts them back by priority and
+// then walks it, calling the game interface (vtable 009d0610 +0x20 = 005982c0) and drawing each package's objects.
+// 005fd610 unloads a package (unlinks it, the links become 0xabadcafe, and destroys its objects), 006005f0 loads
+// one; game events call both directly. Run csoak4 (2026-12-20, dump psp2core-1797742325): the second event flush
+// 005612c0 -> 005699c0 -> ... -> 005a0d90 -> 005e6ee0 -> 005983b0 -> 005fd610 unloaded a package while the display
+// thread walked the list (005915d0 -> 005f9e40): 005982c0 got 0xabadcafe as its package, a data abort on the display
+// thread at the race's end. Both wait for a running display call first, as the other sites do.
+void sub_5fd610_guest(win32::WinApplication* app, x86::CPU& cpu);
+void sub_6005f0_guest(win32::WinApplication* app, x86::CPU& cpu);
+
+namespace native
+{
+void sub_5fd610(win32::WinApplication* app, x86::CPU& cpu)
+{
+    display::siteBarrier(app, cpu, 0x5fd610);
+    sub_5fd610_guest(app, cpu);
+}
+
+void sub_6005f0(win32::WinApplication* app, x86::CPU& cpu)
+{
+    display::siteBarrier(app, cpu, 0x6005f0);
+    sub_6005f0_guest(app, cpu);
 }
 }
 

@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -134,12 +135,21 @@ bool Decoder::create(int w, int h)
     init.vertical = uint32_t(h);
     init.numOfRefFrames = RefFrames;
     init.numOfStreams = 1;
+    auto freePhycontKb = []() -> unsigned {
+        SceKernelFreeMemorySizeInfo info;
+        memset(&info, 0, sizeof(info));
+        info.size = sizeof(info);
+        return sceKernelGetFreeMemorySize(&info) >= 0 ? unsigned(info.size_phycont / 1024) : 0u;
+    };
+    const unsigned phycontBefore = freePhycontKb();
     int result = sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init);
     if (result < 0)
     {
-        pf::logError("video: sceVideodecInitLibrary: 0x%08X", unsigned(result));
+        pf::logError("video: sceVideodecInitLibrary: 0x%08X (free phycont %u KB)", unsigned(result), phycontBefore);
         return false;
     }
+    pf::logInfo("video: decoder library took %d KB of phycont memory (%u KB free before)",
+                int(phycontBefore) - int(freePhycontKb()), phycontBefore);
     libraryInit = true;
     const uint64_t tLibrary = sceKernelGetProcessTimeWide();
 
@@ -153,6 +163,25 @@ bool Decoder::create(int w, int h)
     {
         pf::logError("video: sceAvcdecQueryDecoderMemSize: 0x%08X", unsigned(result));
         return false;
+    }
+    {
+        // Once: what the frame memory would be with fewer reference frames (the converter's x264 files use 3).
+        static bool s_sizesLogged = false;
+        if (!s_sizesLogged)
+        {
+            s_sizesLogged = true;
+            unsigned sizes[RefFrames] = {};
+            for (int refs = 1; refs <= RefFrames; ++refs)
+            {
+                SceAvcdecQueryDecoderInfo q = query;
+                q.numOfRefFrames = uint32_t(refs);
+                SceAvcdecDecoderInfo info = {};
+                if (sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC, &q, &info) >= 0)
+                    sizes[refs - 1] = unsigned(info.frameMemSize / 1024);
+            }
+            pf::logInfo("video: frame memory at %dx%d by reference frames 1-4: %u %u %u %u KB", w, h, sizes[0],
+                        sizes[1], sizes[2], sizes[3]);
+        }
     }
     if (!decoderMemory.alloc("video decoder", decoderInfo.frameMemSize) || !esMemory.alloc("video es", Megabyte)
         || !pictureMemory.alloc("video picture", uint32_t(w * h * 3 / 2)))
@@ -204,7 +233,13 @@ public:
     Thread* thread = nullptr;
     Semaphore filled;
     Semaphore freed;
-    std::vector<uint8_t> slots[Slots];
+    // The decoded pictures in one block of main memory (2.3 MB at 1024x512, 4 MB at 1280x720), or on the newlib
+    // heap when main memory is short. Vectors on the newlib heap ended run msoak2 after 30 minutes of career: the
+    // heap had 3 MB free in pieces, a 768 KB slot threw std::bad_alloc and the game closed at a movie's start.
+    uint8_t* slots[Slots] = {};
+    uint32_t slotSize = 0;
+    SceUID slotBlock = -1;
+    void* slotHeap = nullptr;
     std::atomic<int> produced{0};
     std::atomic<bool> done{false};
     std::atomic<bool> stop{false};
@@ -266,8 +301,21 @@ bool Stream::start(const char* path)
     const uint64_t tParsed = sceKernelGetProcessTimeWide();
 
     static const bool s_max = pf::Config::getString("movie_decoder_size", "max") == std::string("max");
-    const int w = s_max ? 1280 : track.width;
-    const int h = s_max ? 720 : track.height;
+    int w = s_max ? 1280 : track.width;
+    int h = s_max ? 720 : track.height;
+    // After a race video memory is short (run csoak3: 23 MB free at the boss-defeat movie with the race's textures
+    // still loaded, and the 1280x720 decoder wants 13 MB of it in one piece): below 32 MB free the decoder is made
+    // at the movie's own size (1024x512: about 8 MB).
+    {
+        SceKernelFreeMemorySizeInfo memory;
+        memset(&memory, 0, sizeof(memory));
+        memory.size = sizeof(memory);
+        if (sceKernelGetFreeMemorySize(&memory) >= 0 && memory.size_cdram < 32 * 1024 * 1024)
+        {
+            w = track.width;
+            h = track.height;
+        }
+    }
     {
         pf::LockGuard guard(s_cacheLock);
         if (s_cache.created && s_cache.width >= track.width && s_cache.height >= track.height)
@@ -281,10 +329,49 @@ bool Stream::start(const char* path)
         s_cached.store(false);
     }
     if (!reused && !dec.create(w, h))
-        return false;
+    {
+        // Not enough memory for the large one: once more at the movie's own size.
+        dec.destroy();
+        if ((w == track.width && h == track.height) || !dec.create(track.width, track.height))
+            return false;
+    }
     const uint64_t tDecoder = sceKernelGetProcessTimeWide();
-    for (std::vector<uint8_t>& slot : slots)
-        slot.resize(size_t(track.width * track.height * 3 / 2));
+    slotSize = uint32_t(track.width * track.height * 3 / 2);
+    {
+        const uint32_t total = roundUp(slotSize * Slots, 4096);
+        SceKernelFreeMemorySizeInfo memory;
+        memset(&memory, 0, sizeof(memory));
+        memory.size = sizeof(memory);
+        const uint32_t freeUser = sceKernelGetFreeMemorySize(&memory) >= 0 && memory.size_user > 0
+                                ? uint32_t(memory.size_user) : 0u;
+        uint8_t* base = nullptr;
+        // Main memory first while 6 MB stay free after it (render targets and thread stacks come from there).
+        for (int pass = 0; pass < 2 && !base; ++pass)
+        {
+            if (pass == 1 || freeUser >= total + 6 * Megabyte)
+            {
+                slotBlock = sceKernelAllocMemBlock("video slots", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, total, nullptr);
+                void* address = nullptr;
+                if (slotBlock >= 0 && sceKernelGetMemBlockBase(slotBlock, &address) >= 0)
+                    base = static_cast<uint8_t*>(address);
+                else if (slotBlock >= 0)
+                {
+                    sceKernelFreeMemBlock(slotBlock);
+                    slotBlock = -1;
+                }
+            }
+            if (!base && pass == 0)
+                base = static_cast<uint8_t*>(slotHeap = malloc(total));
+        }
+        if (!base)
+        {
+            pf::logError("video: no memory for %d pictures of %u bytes (free main memory %u KB)", Slots,
+                         unsigned(slotSize), unsigned(freeUser / 1024));
+            return false;
+        }
+        for (int i = 0; i < Slots; ++i)
+            slots[i] = base + size_t(i) * slotSize;
+    }
     thread = new Thread("video decode", threadMain, this, Thread::PriorityNormal, 64 * 1024,
                         cores::mask(cores::Io));
     thread->start();
@@ -329,6 +416,8 @@ bool Stream::decode(const uint8_t* annexB, uint32_t size)
 // The pictures the decoder still holds at the end of the stream, one call each.
 void Stream::drain()
 {
+    if (!dec.created)
+        return;     // the decoder could not be made again after an error: nothing holds pictures
     for (int i = 0; i < RefFrames + 2 && !stop.load(); ++i)
     {
         SceAvcdecPicture picture = {};
@@ -368,8 +457,8 @@ bool Stream::queuePicture()
     // at 1024x512, run movstart4), slower than the 33 ms a frame plays, so the attract movie stuttered. Setting
     // movie_copy=dmac (default) copies with the DMA engine; cpu = memcpy.
     static const bool s_dmac = pf::Config::getString("movie_copy", "dmac") == std::string("dmac");
-    if (!s_dmac || sceDmacMemcpy(slots[index].data(), dec.pictureMemory.base, slots[index].size()) < 0)
-        memcpy(slots[index].data(), dec.pictureMemory.base, slots[index].size());
+    if (!s_dmac || sceDmacMemcpy(slots[index], dec.pictureMemory.base, slotSize) < 0)
+        memcpy(slots[index], dec.pictureMemory.base, slotSize);
     slotWaitUs += t1 - t0;
     copyUs += sceKernelGetProcessTimeWide() - t1;
     ++decodedFrames;
@@ -471,6 +560,13 @@ void Stream::shutdown()
     }
     const bool had = dec.created;
     dec.destroy();
+    if (slotBlock >= 0)
+        sceKernelFreeMemBlock(slotBlock);
+    slotBlock = -1;
+    free(slotHeap);
+    slotHeap = nullptr;
+    for (uint8_t*& slot : slots)
+        slot = nullptr;
     if (file)
         fclose(file);
     file = nullptr;
@@ -504,7 +600,7 @@ bool next(Stream* stream, const uint8_t** data)
     {
         if (stream->consumed < stream->produced.load())
         {
-            *data = stream->slots[stream->consumed % Slots].data();
+            *data = stream->slots[stream->consumed % Slots];
             if (stream->consumed == 0)
                 pf::logInfo("video: first picture %.1f ms after the open began",
                             double(sceKernelGetProcessTimeWide() - stream->startUs) / 1000.0);
