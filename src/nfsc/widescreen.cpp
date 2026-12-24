@@ -42,8 +42,8 @@ int racingResolutionMode()
     if (s_mode < 0)
     {
         const std::string value = pf::Config::getString("racing_resolution", "640x480");
-        s_mode = value == "960x544" ? Racing960x544 : (value == "manual" || value == "game") ? RacingManual : Racing640x480;
-        pf::logInfo("screen: racing resolution %s", s_mode == Racing960x544 ? "960x544 (fixed)"
+        s_mode = value == "960x544" ? Racing960x544 : value == "736x416" ? Racing736x416 : value == "800x448" ? Racing800x448 : (value == "manual" || value == "game") ? RacingManual : Racing640x480;
+        pf::logInfo("screen: racing resolution %s", s_mode == Racing960x544 ? "960x544 (fixed)" : s_mode == Racing736x416 ? "736x416 (fixed)" : s_mode == Racing800x448 ? "800x448 (fixed)"
                     : s_mode == RacingManual ? "from the Video menu (manual)" : "640x480 (fixed)");
     }
     return s_mode;
@@ -239,8 +239,9 @@ void sub_712ac0(win32::WinApplication* app, x86::CPU& cpu)
     if (mode == RacingManual)
         return sub_712ac0_guest(app, cpu);
     const reg32 width = rc::ld32(cpu.esp + 4), height = rc::ld32(cpu.esp + 8);
-    rc::st32(width, mode == Racing960x544 ? 960 : 640);
-    rc::st32(height, mode == Racing960x544 ? 544 : 480);
+    static const reg32 Size[][2] = { {640,480}, {960,544}, {0,0}, {736,416}, {800,448} };
+    rc::st32(width, Size[mode][0]);
+    rc::st32(height, Size[mode][1]);
     cpu.esp += 12;
 }
 

@@ -31,7 +31,7 @@ const Setting s_table[] =
     ENUM("cpu_clock", General, 0, "0|333|444|500", "CPU clock set at start in MHz; 0 leaves it to PSVshell. 500 is fastest and uses more battery.", 0),
     BOOL("update_check", General, 1, "At start, look for a newer release on GitHub (Wi-Fi only) and offer to download and install it.", 0),
     BOOL("plugin_check", General, 1, "Before the game starts, warn when CapUnlocker, PSVshell or DMR is missing from the *KERNEL section of tai config.txt.", 0),
-    ENUM("language", General, 0, "auto|english|english_uk|french|german|italian|spanish|mexican|dutch|swedish|danish|finnish|polish|hungarian|czech", "Text language of the menus and subtitles. auto takes English when its files are in LANGUAGES, else the language your copy has. Voices always come from your copy's SOUND/SPEECH files.", 0),
+    ENUM("language", General, 0, "auto|russian|english|english_uk|french|german|italian|spanish|mexican|dutch|swedish|danish|finnish|polish|hungarian|czech", "Text language of the menus and subtitles. auto takes English when its files are in LANGUAGES, else the language your copy has. Voices always come from your copy's SOUND/SPEECH files.", 0),
     ENUM("skip_movies", General, 0, "auto|on|off", "Skip the movies. auto plays them when MOVIES holds the .mp4 copies made by the PC movie converter (full speed) and skips them otherwise; off plays them anyway (about half speed without the .mp4 copies).", 0),
     BOOL("console_log", General, 0, "Also print the log to a debug console.", 0),
 
@@ -40,7 +40,7 @@ const Setting s_table[] =
     ENUM("gfx_detail", Display, 0, "low|medium|high", "The game's detail preset, applied on the next start after a change; higher is slower. Video menu changes are kept until then.", 0),
     ENUM("shader_detail", Display, 1, "vita|game", "Shader detail of the world. game (default) keeps the Video menu's choice: the Medium and High presets draw per-pixel road lighting with the headlight beam (about 1 fps slower on High); vita keeps the lower level of the Low preset, also after a change in the Video menu.", 0),
     ENUM("motion_blur", Display, 0, "off|game", "Motion blur in races (High preset). It adds about 40 render passes a frame: a High race runs at about 26 fps without it and 20 with it; game keeps the Video menu's choice.", 0),
-    ENUM("racing_resolution", Display, 0, "640x480|960x544|manual", "Resolution races are drawn in. 640x480 and 960x544 (the Vita's screen) are fixed: the Video menu cannot change them. manual takes the Video menu's choice (up to 1280x960); bigger sizes cost a lot of speed for little sharpness on the Vita's screen.", 0),
+    ENUM("racing_resolution", Display, 0, "640x480|736x416|800x448|960x544|manual", "Resolution races are drawn in. 640x480 and 960x544 (the Vita's screen) are fixed: the Video menu cannot change them. manual takes the Video menu's choice (up to 1280x960); bigger sizes cost a lot of speed for little sharpness on the Vita's screen.", 0),
     BOOL("game_gamma", Display, 1, "Apply the game's Brightness option (Options, Video) to the picture.", 0),
     BOOL("widescreen", Display, 1, "16:9 picture; off is the original 4:3 stretched.", 0),
     BOOL("hud_widescreen", Display, 1, "HUD laid out for 16:9.", 0),

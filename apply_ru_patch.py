@@ -305,8 +305,49 @@ ok6 = patch_file('src/launcher/update.cpp', [
 # ])
 # 
 
+
+# 9. Добавление russian и разрешений 736x416 / 800x448 в LiveArea Settings и widescreen
+ok_res1 = patch_file('src/nfsc/racing_resolution.h', [
+    (
+        'Добавление Racing736x416 и Racing800x448 в enum',
+        'enum RacingResolution { Racing640x480, Racing960x544, RacingManual };',
+        'enum RacingResolution { Racing640x480, Racing960x544, RacingManual, Racing736x416, Racing800x448 };',
+        'Racing800x448'
+    )
+])
+
+ws_mode_old = '        s_mode = value == "960x544" ? Racing960x544 : (value == "manual" || value == "game") ? RacingManual : Racing640x480;'
+ws_mode_new = '        s_mode = value == "960x544" ? Racing960x544 : value == "736x416" ? Racing736x416 : value == "800x448" ? Racing800x448 : (value == "manual" || value == "game") ? RacingManual : Racing640x480;'
+
+ws_log_old = '        pf::logInfo("screen: racing resolution %s", s_mode == Racing960x544 ? "960x544 (fixed)"'
+ws_log_new = '        pf::logInfo("screen: racing resolution %s", s_mode == Racing960x544 ? "960x544 (fixed)" : s_mode == Racing736x416 ? "736x416 (fixed)" : s_mode == Racing800x448 ? "800x448 (fixed)"'
+
+ws_sz_old = '    rc::st32(width, mode == Racing960x544 ? 960 : 640);\n    rc::st32(height, mode == Racing960x544 ? 544 : 480);'
+ws_sz_new = '    static const reg32 Size[][2] = { {640,480}, {960,544}, {0,0}, {736,416}, {800,448} };\n    rc::st32(width, Size[mode][0]);\n    rc::st32(height, Size[mode][1]);'
+
+ok_res2 = patch_file('src/nfsc/widescreen.cpp', [
+    ('Разбор 736x416 и 800x448 в racingResolutionMode()', ws_mode_old, ws_mode_new, 'Racing800x448'),
+    ('Лог 736x416 и 800x448 в racingResolutionMode()', ws_log_old, ws_log_new, '800x448 (fixed)'),
+    ('Таблица размеров 736x416 и 800x448 в sub_712ac0()', ws_sz_old, ws_sz_new, '{800,448}')
+])
+
+ok_set = patch_file('src/platform/settings_table.cpp', [
+    (
+        'Добавление russian в меню Settings LiveArea',
+        '"auto|english|english_uk|',
+        '"auto|russian|english|english_uk|',
+        '"auto|russian|'
+    ),
+    (
+        'Добавление 736x416 и 800x448 в меню Settings LiveArea',
+        '"640x480|960x544|manual"',
+        '"640x480|736x416|800x448|960x544|manual"',
+        '800x448'
+    )
+])
+
 print("-" * 50)
-if all([ok1, ok2, ok3, ok4, ok5, ok6]):
+if all([ok1, ok2, ok3, ok4, ok5, ok6, ok_res1, ok_res2, ok_set]):
     print("ГОТОВО: Все патчи успешно применены! Можно запускать сборку VPK.")
 else:
     print("ВНИМАНИЕ: Некоторые патчи не применились (см. [WARNING] выше). Не собирайте VPK до исправления.")

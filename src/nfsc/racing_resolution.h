@@ -4,7 +4,7 @@
 namespace nfsc
 {
 
-enum RacingResolution { Racing640x480, Racing960x544, RacingManual };
+enum RacingResolution { Racing640x480, Racing960x544, RacingManual, Racing736x416, Racing800x448 };
 
 int racingResolutionMode();
 
