@@ -1,3 +1,4 @@
+#include <platform/corelend.h>
 #include <platform/cores.h>
 #include <platform/config.h>
 #include <platform/gxm.h>
@@ -8,13 +9,16 @@
 #include <platform/sampler.h>
 #include <platform/sync.h>
 #include "gxm_render.h"
+#include "gpu_time.h"
 #include <psp2/gxm.h>
 #include <psp2/display.h>
+#include <psp2/kernel/cpu.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -25,6 +29,7 @@
 extern "C" {
 extern const unsigned char shader_blit_v[];
 extern const unsigned char shader_blit_f[];
+extern const unsigned char shader_blitlut_f[];
 extern const unsigned char shader_clear_v[];
 extern const unsigned char shader_clear_f[];
 }
@@ -37,6 +42,8 @@ static const float& consoleGamma()
 }
 
 namespace pf { namespace gxm {
+
+static void corelendNote();
 
 void Rect::unite(const Rect& r)
 {
@@ -446,6 +453,22 @@ struct Device::Impl
     SceGxmFragmentProgram*  clearF = nullptr;
     const SceGxmProgramParameter* blitGammaParam = nullptr;
     const SceGxmProgramParameter* blitConsoleParam = nullptr;   // setting console_gamma
+    // The same curve from a table (setting blit_table, default on; checked against blit_f inside one run with debug_ab:
+    // at most 1 of 255 off): blitlut_f, a ring of tables, a new one per change.
+    static const uint32_t CurveTables = 8;
+    SceGxmShaderPatcherId   blitTableFId = nullptr;
+    SceGxmFragmentProgram*  blitTableF = nullptr;
+    uint8_t*                curveTables = nullptr;
+    SceUID                  curveTablesUid = InvalidUid;
+    uint32_t                curveNext = 0, curveBits = 0;
+    bool                    curveValid = false;
+    SceGxmTexture           curveTexture;
+    uint32_t                blitTableTextureUnit = 0, blitTableCurveUnit = 0;
+    void                    bindBlit();
+    bool                    blitTableOn = false;    // setting blit_table
+    bool                    blitAb = false;         // debug_ab=blit / both: the other path every second 150 frames
+    bool                    blitTableNow = false;   // the path bindBlit chose for this frame
+    uint32_t                blitFrame = 0;          // the frame being presented
     const SceGxmProgramParameter* clearColorParam = nullptr;
     unsigned int            blitTextureUnit = 0;
 
@@ -493,7 +516,6 @@ struct Device::Impl
     void run();
     void present(const Present& image, uint32_t frameIndex);
     void presentFrame(const render::Frame& frame, uint32_t frameIndex);
-    void blitPrograms();
     int  updateLayer(uint32_t width, uint32_t height);
     void drawQuad(const Rect& display, float u0, float v0, float u1, float v1, const SceGxmTexture* texture,
                   bool textured);
@@ -644,6 +666,7 @@ bool Device::Impl::initPrograms()
     };
     const SceGxmProgram* blitVProgram = registerProgram(shader_blit_v, &blitVId, "blit_v");
     const SceGxmProgram* blitFProgram = registerProgram(shader_blit_f, &blitFId, "blit_f");
+    const SceGxmProgram* blitTableFProgram = registerProgram(shader_blitlut_f, &blitTableFId, "blitlut_f");
     const SceGxmProgram* clearVProgram = registerProgram(shader_clear_v, &clearVId, "clear_v");
     const SceGxmProgram* clearFProgram = registerProgram(shader_clear_f, &clearFId, "clear_f");
 
@@ -664,6 +687,21 @@ bool Device::Impl::initPrograms()
     {
         logError("blit fragment program creation failed: 0x%08x", result);
         return false;
+    }
+    const std::string ab = Config::getString("debug_ab", "");
+    blitAb = ab == "blit" || ab == "both";
+    blitTableOn = Config::getBool("blit_table", true);
+    if (blitTableOn || blitAb)
+    {
+        result = sceGxmShaderPatcherCreateFragmentProgram(patcher, blitTableFId, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+                                                          SCE_GXM_MULTISAMPLE_NONE, nullptr, blitVProgram, &blitTableF);
+        if (result < 0)
+        {
+            logError("blit table fragment program creation failed: 0x%08x", result);
+            blitTableF = nullptr;
+        }
+        blitTableTextureUnit = resourceIndex(blitTableFProgram, "uTexture");
+        blitTableCurveUnit = resourceIndex(blitTableFProgram, "uCurve");
     }
     blitTextureUnit = resourceIndex(blitFProgram, "uTexture");
     blitGammaParam = sceGxmProgramFindParameterByName(blitFProgram, "uInvGamma");
@@ -700,6 +738,9 @@ bool Device::Impl::initBuffers()
         indices[i] = i;
     quadRing = static_cast<QuadVertex*>(gpuAlloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_NC_RW, sizeof(QuadVertex) * QuadRingVertices, 4,
                                                  SCE_GXM_MEMORY_ATTRIB_READ, &quadRingUid));
+
+    curveTables = static_cast<uint8_t*>(gpuAlloc(SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_NC_RW, 256 * CurveTables, 16,
+                                                 SCE_GXM_MEMORY_ATTRIB_READ, &curveTablesUid));
 
     // Notification words: one per GPU copy of the front image. Values start at 1, so zero never matches.
     volatile unsigned int* notifications = sceGxmGetNotificationRegion();
@@ -784,6 +825,7 @@ void Device::Impl::run()
         if (frame && frame->resolve)
         {
             frame->resolve(*frame);
+            corelendNote();
             if (parts)
                 perf::renderPart(perf::RenderResolve, perf::now() - start);
         }
@@ -841,7 +883,7 @@ void Device::Impl::drawQuad(const Rect& display, float u0, float v0, float u1, f
     quadNext += 4;
     quad(v, display, u0, v0, u1, v1);
     if (textured)
-        sceGxmSetFragmentTexture(context, blitTextureUnit, texture);
+        sceGxmSetFragmentTexture(context, blitTableNow ? blitTableTextureUnit : blitTextureUnit, texture);
     sceGxmSetVertexStream(context, 0, v);
     sceGxmDraw(context, SCE_GXM_PRIMITIVE_TRIANGLE_STRIP, SCE_GXM_INDEX_FORMAT_U16, indices, 4);
 }
@@ -871,6 +913,7 @@ int Device::Impl::updateLayer(uint32_t width, uint32_t height)
 void Device::Impl::present(const Present& image, uint32_t frameIndex)
 {
     frameShown = false;
+    blitFrame = frameIndex;
     const bool showLayer = !image.area.empty() && image.width && image.height;
     const int layerBuffer = showLayer ? updateLayer(image.width, image.height) : -1;
     const Rect box = Device::windowRect(image.width, image.height);
@@ -908,18 +951,7 @@ void Device::Impl::present(const Present& image, uint32_t frameIndex)
 
     if (showLayer)
     {
-        sceGxmSetVertexProgram(context, blitV);
-        sceGxmSetFragmentProgram(context, blitF);
-        {
-            uint32_t bits = gammaBits.load();
-            float gamma;
-            memcpy(&gamma, &bits, sizeof(gamma));
-            const float invGamma = gamma > 0.0f ? 1.0f / gamma : 1.0f;
-            void* uniforms = nullptr;
-            sceGxmReserveFragmentDefaultUniformBuffer(context, &uniforms);
-            sceGxmSetUniformDataF(uniforms, blitGammaParam, 0, 1, &invGamma);
-            sceGxmSetUniformDataF(uniforms, blitConsoleParam, 0, 1, &consoleGamma());
-        }
+        bindBlit();
         // Scaled windows are filtered; a window shown 1:1 (960x544) is copied texel for texel.
         const SceGxmTextureFilter filter = (box.x1 - box.x0 == int(image.width) && box.y1 - box.y0 == int(image.height))
                                          ? SCE_GXM_TEXTURE_FILTER_POINT : SCE_GXM_TEXTURE_FILTER_LINEAR;
@@ -954,18 +986,47 @@ void Device::Impl::present(const Present& image, uint32_t frameIndex)
     queueDisplay(1, frameIndex);
 }
 
-void Device::Impl::blitPrograms()
+// The blit's programs with the console curve and the gamma: from the table, or computed per pixel (blit_table=off).
+void Device::Impl::bindBlit()
 {
     sceGxmSetVertexProgram(context, blitV);
-    sceGxmSetFragmentProgram(context, blitF);
-    uint32_t bits = gammaBits.load();
+    const uint32_t bits = gammaBits.load();
     float gamma;
     memcpy(&gamma, &bits, sizeof(gamma));
     const float invGamma = gamma > 0.0f ? 1.0f / gamma : 1.0f;
-    void* uniforms = nullptr;
-    sceGxmReserveFragmentDefaultUniformBuffer(context, &uniforms);
-    sceGxmSetUniformDataF(uniforms, blitGammaParam, 0, 1, &invGamma);
-    sceGxmSetUniformDataF(uniforms, blitConsoleParam, 0, 1, &consoleGamma());
+    blitTableNow = blitTableF && (blitTableOn != (blitAb && (((blitFrame + 75) / 150) & 1)));
+    if (!blitTableNow)
+    {
+        sceGxmSetFragmentProgram(context, blitF);
+        void* uniforms = nullptr;
+        sceGxmReserveFragmentDefaultUniformBuffer(context, &uniforms);
+        sceGxmSetUniformDataF(uniforms, blitGammaParam, 0, 1, &invGamma);
+        sceGxmSetUniformDataF(uniforms, blitConsoleParam, 0, 1, &consoleGamma());
+        return;
+    }
+    if (!curveValid || curveBits != bits)
+    {
+        // The GPU may still read the last frames' tables: the next one of the ring.
+        uint8_t* const table = curveTables + 256 * (curveNext++ % CurveTables);
+        for (int i = 0; i < 256; ++i)
+        {
+            // As blit_f.cg.
+            const float x = float(i) / 255.0f;
+            const float t = std::min(1.0f, x * 6.56649f + 0.311465f);
+            const float low = x * 0.541901f, high = powf(x, 1.13465f) * (1.0f - exp2f(x * -13.5305f));
+            const float c = x + (low + (high - low) * t - x) * consoleGamma();
+            table[i] = uint8_t(std::min(255.0f, std::max(0.0f, powf(c, invGamma) * 255.0f + 0.5f)));
+        }
+        sceGxmTextureInitLinear(&curveTexture, table, SCE_GXM_TEXTURE_FORMAT_U8_RRRR, 256, 1, 0);
+        sceGxmTextureSetMinFilter(&curveTexture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMagFilter(&curveTexture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetUAddrMode(&curveTexture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        sceGxmTextureSetVAddrMode(&curveTexture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+        curveBits = bits;
+        curveValid = true;
+    }
+    sceGxmSetFragmentProgram(context, blitTableF);
+    sceGxmSetFragmentTexture(context, blitTableCurveUnit, &curveTexture);
 }
 
 // A frame with a scene that clears or tests depth (3D).
@@ -990,6 +1051,7 @@ static bool usesDepth(const render::Frame& frame)
 void Device::Impl::presentFrame(const render::Frame& frame, uint32_t frameIndex)
 {
     frameShown = true;
+    blitFrame = frameIndex;
     // A stretched back buffer without gamma and without the console curve can be drawn to the display directly.
     // (Before 2026-12-09 the console curve was not checked: Brightness exactly in the middle, ramp = identity, skipped
     // it and the picture jumped brighter there than on either side.)
@@ -1021,6 +1083,7 @@ void Device::Impl::presentFrame(const render::Frame& frame, uint32_t frameIndex)
     // The frame is not read after drawFrame: its last scene may let the game thread reuse it.
     const FrameRenderer::Shown drawn =
         frames.drawFrame(frame, &displaySurface[backBuffer], displaySync[backBuffer], stretched && gammaBits.load() == 0x3f800000 && consoleGamma() == 0.0f);
+        corelendNote();
     if (drawn.presentScene)
     {
         sceGxmBeginScene(context, 0, displayTarget, nullptr, nullptr, displaySync[backBuffer], &displaySurface[backBuffer],
@@ -1041,13 +1104,13 @@ void Device::Impl::presentFrame(const render::Frame& frame, uint32_t frameIndex)
         drawQuad(Rect{ 0, 0, DisplayWidth, DisplayHeight }, 0, 0, 0, 0, nullptr, false);
         if (drawn.offscreen)
         {
-            blitPrograms();
+            bindBlit();
             SceGxmTexture texture = drawn.texture;
             sceGxmTextureSetMinFilter(&texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
             sceGxmTextureSetMagFilter(&texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
             drawQuad(box, 0, 0, 1, 1, &texture, true);
         }
-        sceGxmEndScene(context, nullptr, drawn.done);
+        gputime::endScene(context, drawn.done, DisplayWidth, DisplayHeight, drawn.offscreen ? 2 : 1, false, true);
     }
     if (perf::enabled())
         endSceneTime = perf::now();
@@ -1098,6 +1161,78 @@ Device::~Device()
 {
 }
 
+// ---- core lending (platform/corelend.h) --------------------------------------------------------------------------
+
+namespace
+{
+
+Thread*     s_lendThread = nullptr;
+LwMutex     s_lendLock("render_lend");
+bool        s_lent = false;
+unsigned    s_lends = 0, s_returns = 0;
+
+std::atomic<unsigned> s_lendOnGameCore{0}, s_lendNotes{0};
+
+void corelendSetup(Thread* thread)
+{
+    // Without core 3 the Direct3D queue thread shares core 1 and the layout was not measured: off there.
+    // Measured 2026-12-27 (same Quick Race entry, on / off / on / off): 2 and 1 presents of 70 ms and more at the race
+    // launch against 19 and 23; frames at the launch at most ~80 ms against ~103.
+    const bool on = Config::getBool("render_lend", true) && cores::hasCore3()
+                 && cores::core(cores::Game) != cores::renderCore();
+    logInfo("gxm: render_lend %s: the render thread %s core %d while the game thread waits for the display call",
+            on ? "on" : "off", on ? "moves to" : "does not use", cores::core(cores::Game));
+    if (on)
+        s_lendThread = thread;
+}
+
+}
+
+// Render thread, after a frame's resolve and after its draw: which core it is on (the share goes into the log line).
+static void corelendNote()
+{
+    if (!s_lendThread)
+        return;
+    s_lendNotes.fetch_add(1, std::memory_order_relaxed);
+    if (sceKernelGetCpuId() == cores::core(cores::Game))
+        s_lendOnGameCore.fetch_add(1, std::memory_order_relaxed);
+}
+
+}}
+
+namespace pf { namespace corelend
+{
+
+using namespace pf::gxm;
+
+void lend(bool on)
+{
+    if (!s_lendThread)
+        return;
+    s_lendLock.lock();
+    // The game thread's core alone, not both: with both allowed the kernel left the thread standing by on core 1 and
+    // nothing changed (runs lend1 / lend0: 26 against 27 slow presents); a mask without its core moves it at once.
+    if (s_lent != on && s_lendThread->setCpuMask(on ? cores::mask(cores::Game) : cores::renderMask()))
+    {
+        s_lent = on;
+        ++(on ? s_lends : s_returns);
+    }
+    s_lendLock.unlock();
+}
+
+void counts(unsigned& lends, unsigned& onGameCorePerMille)
+{
+    s_lendLock.lock();
+    lends = s_lends;
+    onGameCorePerMille = s_lendOnGameCore.exchange(0) * 1000u / std::max(1u, s_lendNotes.exchange(0));
+    s_lends = s_returns = 0;
+    s_lendLock.unlock();
+}
+
+}}
+
+namespace pf { namespace gxm {
+
 bool Device::init()
 {
     if (m_impl)
@@ -1110,6 +1245,7 @@ bool Device::init()
         return false;
     }
 
+    gputime::init(sceGxmGetNotificationRegion());
     m_impl->running = true;
     // render_priority (default 65): just below the overlapped display thread (64, same core: display_thread.cpp), which
     // it preempted before, and still above the Direct3D queue thread (70, on core 1 without core 3) and every guest
@@ -1118,6 +1254,7 @@ bool Device::init()
     m_impl->thread = new Thread("render", &Impl::threadEntry, m_impl, renderPriority, 256 * 1024,
                                 cores::renderMask());
     m_impl->thread->start();
+    corelendSetup(m_impl->thread);
     logInfo("gxm device ready: %dx%d", DisplayWidth, DisplayHeight);
     return true;
 }
@@ -1151,9 +1288,10 @@ void Device::shutdown()
         impl.frames.shutdown();
         if (impl.blitV) sceGxmShaderPatcherReleaseVertexProgram(impl.patcher, impl.blitV);
         if (impl.blitF) sceGxmShaderPatcherReleaseFragmentProgram(impl.patcher, impl.blitF);
+        if (impl.blitTableF) sceGxmShaderPatcherReleaseFragmentProgram(impl.patcher, impl.blitTableF);
         if (impl.clearV) sceGxmShaderPatcherReleaseVertexProgram(impl.patcher, impl.clearV);
         if (impl.clearF) sceGxmShaderPatcherReleaseFragmentProgram(impl.patcher, impl.clearF);
-        SceGxmShaderPatcherId ids[] = { impl.blitVId, impl.blitFId, impl.clearVId, impl.clearFId };
+        SceGxmShaderPatcherId ids[] = { impl.blitVId, impl.blitFId, impl.blitTableFId, impl.clearVId, impl.clearFId };
         for (SceGxmShaderPatcherId id : ids)
             if (id) sceGxmShaderPatcherUnregisterProgram(impl.patcher, id);
         sceGxmShaderPatcherDestroy(impl.patcher);
@@ -1163,6 +1301,7 @@ void Device::shutdown()
     gpuFree(impl.patcherBufferUid);
     gpuFree(impl.indicesUid);
     gpuFree(impl.quadRingUid);
+    gpuFree(impl.curveTablesUid);
     for (uint32_t i = 0; i < DisplayBuffers; ++i)
     {
         if (impl.displaySync[i]) sceGxmSyncObjectDestroy(impl.displaySync[i]);

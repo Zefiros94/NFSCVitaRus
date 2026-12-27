@@ -33,6 +33,7 @@
 #include <lib/winapp.h>
 #include <winapi/d3d9_native.h>
 #include <platform/config.h>
+#include <platform/corelend.h>
 #include <platform/log.h>
 #include <platform/perf.h>
 #include <platform/timeline.h>
@@ -180,6 +181,8 @@ int displayEntry(void* argument)
         pf::timeline::span(pf::timeline::KindDisplayCall, t0, t1);
         d.fpscr = readFpscr();
         std::atomic_thread_fence(std::memory_order_seq_cst);
+        // The game thread runs again on its core: the render thread goes back to this one first.
+        pf::corelend::lend(false);
         d.done->post();
     }
     return 0;
@@ -515,6 +518,11 @@ void overlapLine(win32::WinApplication* s_app, uint32_t now)
     for (unsigned i = 0; i < s_ov.siteCount && c > 0 && c < int(sizeof(text)) - 32; ++i)
         c += snprintf(text + c, sizeof(text) - c, " %06x %u/%.1f", unsigned(s_ov.sites[i]), unsigned(s_ov.siteN[i]),
                       double(s_ov.siteUs[i]) / 1000.0);
+    unsigned lends = 0, onCore = 0;
+    pf::corelend::counts(lends, onCore);
+    if (lends && c > 0 && c < int(sizeof(text)) - 64)
+        c += snprintf(text + c, sizeof(text) - c, "; core lent to the render thread %u times, on it at %u per mille of "
+                      "its checks", lends, onCore);
     if (c > 0 && c < int(sizeof(text)) - 64)
     {
         c += snprintf(text + c, sizeof(text) - c, "; allocator lock waits (block count/ms):");
@@ -604,6 +612,7 @@ enum HudState : int
 const reg32 HudWrapperPointer = 0x00b42fd4;     // the wrapper 0x730cb0 starts for the HUD
 const reg32 HudThis = 0x00a97a7c;               // ecx of 0x730cb0's call of 0x5915d0
 const reg32 CurrentWrapperWord = 0x00ab0ba4;
+const reg32 DeviceResetWanted = 0x00ab0b25;     // byte: set by the options screens, cleared after the reset
 const reg32 ForgottenCache = 0xdeadbee0;        // no texture, wrapper or state value: the HUD's first set runs
 const reg32 WrittenSentinel = 0xdeadbee1;       // words the HUD only writes: any write differs
 // Words the HUD reads as 0x730cb0 and the 3D view leave them: the runner starts with the values the display thread
@@ -888,6 +897,15 @@ bool hudAheadRun(win32::WinApplication* app, x86::CPU& cpu)
 {
     if (s_hudDisabled || !s_hudSnapValid || rc::ld32(HudRenderFlag) == 0 || cpu.terminate)
         return false;
+    // The game asked for a device reset (leaving the Video options sets this byte; 0x7311b0, the first thing the
+    // display call runs, resets through 0x72b370 and clears it afterwards): the display thread releases and rebuilds
+    // every effect meanwhile, and a HUD drawn beside that called through the released effect of the current wrapper
+    // (0x7141d0: [[0xab0ba4] + 0x44] = 0; crash of 2026-12-26 on leaving the in-race Video page, runs vidopt1-3).
+    if (rc::ld8(DeviceResetWanted) != 0)
+    {
+        ++s_ha.sitOut;
+        return false;
+    }
     if (s_hudBackoff.load(std::memory_order_acquire))
     {
         ++s_ha.sitOut;
@@ -1237,10 +1255,17 @@ void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
         releaseAll(app, cpu, depth);
         if (s_hudAhead)
             hudAheadRun(app, cpu);
+        // This core is idle until the display call ends: the render thread, which stands behind the display thread
+        // on core 1, may use it (platform/corelend.h). Only at the frame end, the wait of every race frame.
+        const bool lend = site == 0x726310;
+        if (lend)
+            pf::corelend::lend(true);
         for (uint32_t slow = 1; !d.done->waitFor(2000); ++slow)
             if (slow <= 3)
                 pf::logInfo("display_overlap: the game thread waits %u s at 0x%06x for the display call",
                             unsigned(slow * 2), unsigned(site));
+        if (lend)
+            pf::corelend::lend(false);
         retakeAll(app, cpu, depth);
     }
     std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -1254,7 +1279,13 @@ void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
     s_ov.barrierUs += us;
     if (us > s_ov.maxUs)
         s_ov.maxUs = us;
-    s_ov.runUs += d.runUs.exchange(0, std::memory_order_relaxed);
+    const uint32_t ranUs = d.runUs.exchange(0, std::memory_order_relaxed);
+    s_ov.runUs += ranUs;
+    // One long wait (run hitch2: up to 309 ms while driving): how long the display call itself ran.
+    static uint32_t s_longWaits = 0;
+    if (us >= 150000 && ++s_longWaits <= 60)
+        pf::logInfo("display_overlap: the game thread waited %.1f ms at 0x%06x for the display call, which ran %.1f ms",
+                    us / 1000.0, unsigned(site), ranUs / 1000.0);
     noteBarrierSite(site, us);
     if (s_hudProbe)
         hudProbeFrame(site, us);
@@ -1266,9 +1297,23 @@ void barrier(win32::WinApplication* app, x86::CPU& cpu, reg32 site)
 }
 
 // Game thread, after a call MainLoop made (frame_parts.cpp natives; depth 0): starts the frame's display call.
+// The test bot's guest calls (main.cpp botFrame) run outside every MainLoop part, at depth 0. One of them, JumpToSafeHouse
+// 0x64b800, runs the game's loading pump 0x6b7890, which calls FEManager::Update and then the frame render 0x7311b0
+// itself: a display call started from that FEManager::Update drew the same frame beside the pump's own render, and the
+// display thread called through the cleared current wrapper [0xab0ba4] in 0x722090 (career run lsoak 2026-12-22, core
+// dump). The game's own uses of the pump are inside a part (depth 1 or more) and never start a call.
+int s_holdStarts = 0;       // game thread
+
+void holdStarts(int delta)
+{
+    s_holdStarts += delta;
+}
+
 void afterMainLoopCall(win32::WinApplication* app, x86::CPU& cpu, reg32 address)
 {
     if (!s_overlap || address != (s_start == 0 ? 0x5bb510u : 0x521fe0u))
+        return;
+    if (s_holdStarts > 0)
         return;
     if (s_started || s_running.load(std::memory_order_acquire) || !frameparts::isGame(cpu) || frameparts::depth() != 0)
         return;

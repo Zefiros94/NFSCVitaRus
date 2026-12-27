@@ -2,6 +2,8 @@
 #include <platform/log.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/error.h>
+#include <algorithm>
+#include <atomic>
 #include <cstring>
 
 namespace pf
@@ -69,6 +71,20 @@ void Mutex::unlock()
 bool Mutex::tryLock()
 {
     return sceKernelTryLockMutex(m_id, 1) == 0;
+}
+
+int Mutex::owner() const
+{
+    SceKernelMutexInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    return sceKernelGetMutexInfo(m_id, &info) < 0 ? 0 : info.currentOwnerId;
+}
+
+bool Mutex::lockForUs(uint32_t microseconds)
+{
+    SceUInt timeout = microseconds;
+    return waitResult(sceKernelLockMutex(m_id, 1, &timeout), "sceKernelLockMutex");
 }
 
 static SceKernelLwMutexWork* lwWork(int64_t* work)
@@ -250,6 +266,23 @@ void Semaphore::post(int count)
         logError("sceKernelSignalSema failed: 0x%08x", result);
 }
 
+// Every thread made here, for diagnostics that read all threads' states (perf.cpp stateSample; declared there, not
+// in sync.h). Ids of ended threads stay: reading their info fails and they are skipped.
+namespace
+{
+const int ThreadIdSlots = 128;
+int s_threadIds[ThreadIdSlots];
+std::atomic<int> s_threadIdCount{0};
+}
+
+int threadIds(int* out, int max)
+{
+    const int count = std::min(s_threadIdCount.load(std::memory_order_acquire), std::min(ThreadIdSlots, max));
+    for (int i = 0; i < count; ++i)
+        out[i] = s_threadIds[i];
+    return count;
+}
+
 Thread::Thread(const char* name, Entry entry, void* argument, int priority, uint32_t stackSize, int cpuMask)
     :   m_id(sceKernelCreateThread(name, &trampoline, priority, stackSize, 0, cpuMask, nullptr))
     ,   m_entry(entry)
@@ -258,6 +291,17 @@ Thread::Thread(const char* name, Entry entry, void* argument, int priority, uint
 {
     if (m_id < 0)
         fatal("sceKernelCreateThread(%s) failed: 0x%08x", name, m_id);
+    static std::atomic<int> s_next{0};
+    const int slot = s_next.fetch_add(1, std::memory_order_relaxed);
+    if (slot < ThreadIdSlots)
+    {
+        s_threadIds[slot] = m_id;
+        // Slots fill in order only with one creator at a time; a gap would show a zero id, which reads as no thread.
+        int seen = s_threadIdCount.load(std::memory_order_relaxed);
+        while (seen < slot + 1 && !s_threadIdCount.compare_exchange_weak(seen, slot + 1, std::memory_order_release))
+        {
+        }
+    }
 }
 
 Thread::~Thread()
@@ -316,6 +360,19 @@ bool Thread::setCpuMask(int cpuMask)
 int Thread::currentId()
 {
     return sceKernelGetThreadId();
+}
+
+int Thread::priorityOf(int hostId)
+{
+    SceKernelThreadInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    return sceKernelGetThreadInfo(hostId, &info) < 0 ? -1 : info.currentPriority;
+}
+
+bool Thread::tryPriority(int hostId, int priority)
+{
+    return sceKernelChangeThreadPriority(hostId, priority) >= 0;
 }
 
 bool Thread::setCurrentPriority(int priority)

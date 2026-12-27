@@ -79,6 +79,12 @@ on the "Pursuit Knockout" filter), so index paths and R1 counts are unreliable. 
 14 pursuit tag, 15 pursuit knockout. In R1 order Sprint, Circuit, Checkpoint and Speedtrap
 come before Drift, Canyon, Pursuit Tag and Pursuit Knockout after it (R1/L1 skip empty types).
 
+`bot_qr_event=N` (test only, 2026-12-27): the list's entry, which the game keeps beside the filter (0x00a5ec78,
+-1 = none; log: "bot_qr_filter: list opened with filter 0, entry 3"). It does NOT make two runs the same race: with
+`bot_qr_filter=0` and `bot_qr_event=3` four runs in a row (tra1-trd0) still came up with two different start grids
+(cars 3-9 m or 3-26 m from the bot in the first "race_order: 0 s" line), as the runs without it did. Open: what else
+picks the race. Until then compare runs of the same grid only (the 0 s line tells them apart).
+
 Drift race with the test-only win (bot_drift_win, see below):
 
 ```
@@ -89,6 +95,12 @@ bot_drift_win=9999999
 ```
 
 (work/nfscvita_driftwin3.cfg; a drift race takes ~4 min with ai_drive.)
+
+Slower main menu (2026-12-23): with `core_probe=on` the plain `right right right cross` lost a press and ended in
+FeChallengeSeries. `FeMainMenu.fng=wait wait right wait right wait right wait wait cross` is the safe form.
+Car choice in FeCarSelect (profile 2): left / right = cars of the list (Camaro, muscle 3, exotic 3, exotic 3, muscle 3,
+muscle 3, exotic 3), up / down = the list. `FeCarSelect=wait wait wait right wait wait wait right wait wait wait wait wait shot cross`
+= the first tier 3 exotic (work/nfscvita_top6.cfg). A step list that ends without leaving the screen starts again.
 
 Screens: FeMainMenu -> FeWorldMapQuickList (event list, `cross` = highlighted event) -> FeQuickRaceOptions -> FeCarSelect
 -> FeQuickRaceWingman -> Loading_Tips -> race (HUD_SingleRace) -> FePostRaceResults. `FeCarSelect=right right up ...`
@@ -134,6 +146,68 @@ fe_bot=DEMO_SPLASH=cross,MC_List=cross,FeDialog=cross,FeMainMenu_Sub=cross,FeMai
 Screens: FeMainMenu -> FeMainMenu_Sub -> Loading -> WorldMapMain (`cross` = jump to the highlighted event; "Do you
 want to challenge ...?" is a FeDialog) -> race -> FePostRaceResults -> Acquisitions / FeBonusCards / FeSmsMessage.
 `DefenceRace=circle` declines territory defence races.
+
+### Career: start a NEW career (from the very first race)
+
+Mapped 2026-12-25 with probes newc1-newc9 (work/nfscvita_newcN.cfg, shots in work/shots_newcN). Screens in order:
+
+| Screen (package in control) | Steps | What it is |
+|---|---|---|
+| `FeMainMenu` | `cross` | CAREER is highlighted |
+| `FeMainMenu_Sub` | `right cross` | A horizontal list: RESUME CAREER, START NEW CAREER, LOAD, SAVE. `down` does nothing; a plain `cross` resumes. Each extra `right` moves on (LOAD opens `MC_List`), so press it once |
+| `FeDialog` (with `FeMainMenu_Sub` loaded) | `down cross` | "Start a new career?": No is highlighted, Yes is below. `cross` alone answers No and returns to the list |
+| `FeDialog` (with `Autosave_Overlay`) | `cross` | Autosave notice, one button OK |
+| `Keyboard` | `cross cross cross start` | Name of the new profile: `cross` types the highlighted letter (a), `start` (the Vita's Options) = Done, `square` = Backspace, `circle` = Cancel. The name becomes a new save folder next to the others (remove it after a test) |
+| `Loading_Tips`, then game flow 6 with `FEAnyMovie` / `FESubtitler` | none | The opening drive in the canyon (scripted, about 2 min with `skip_movies=on`); `ai_drive=on` drives it |
+| `FeCarClassSelect` | `start` | "Choose your class": MUSCLE / EXOTIC / TUNER with `left` / `right` (it opens on EXOTIC, the Alfa Brera). `start` (Options) = Select Car for Career, `cross` = Test Drive, `square` = Class Info, `circle` = Back |
+| `FeDialog` (with `FeCarClassSelect`) | `cross` | Confirms the car |
+| game flow 6, `HUD_SingleRace` | none (bot setting) | The first race is the crew lesson: "Activate now: press the crew member button", later "Deactivate now", for several crew types. The race does not go on until the button is pressed; with `ai_drive` the game drops the button, so the bot needs `bot_crew_any=on` (presses for the lesson's member and switches an active member off after 5 s). About 7 min |
+| `FESubtitler`, `Loading`, `Autosave_Overlay` | none | Scenes after the lesson, then the career's free roam |
+| `FeSmsMessage` (game flow 6) | `cross` | Messages at the first free roam (two in a row) |
+| game flow 6, no screen (race parameters still set) | none | A scripted drive to a star on the map; `ai_drive` reaches it within a few minutes (the GPS is off there, so `bot_warp_gps` does nothing) |
+| `FeCrewManagement`, first with `FeDialog` | `wait wait`, dialog `cross`, then `cross ... circle` | Garage: "Neville has joined your Crew!" (OK), then MY CREW. The member must be selected (`cross` on "Set as Active") before `circle`; backing out without it brings the same scene and screen again on every resume. A press sent while the notice is still opening is lost: wait on the first visit |
+| `FeCrewLogo` | `cross` | CREW LOGO: `left` / `right` pick, `cross` = Select, `square` = Set Colors, `circle` = Back |
+| `FeDialog` (with `FeCrewLogo`) | `down cross` | Confirms the logo: as with the new-career question the plain `cross` answers No and the screen comes back |
+| `FeDialog`, `WorldMapMain`, `FeWorldMapQuickList` | as in the career loop | The game opens the world map itself with notices; `start` = Quick List, `cross` starts the first real race |
+| `FePostRaceResults`, scenes, `FeSmsMessage` | `cross` | After race 1: results, scenes, free roam with a message |
+
+#Crew screen after a second member is hired (run relnew2, 2026-12-26): FeCrewManagement then opens on the new
+member, where `cross` is "View Bio Video" (opens FEAnyMovie and returns to the same screen): a rule that presses
+`cross` there loops. Leave with `circle` on that visit (rule list: first visit `cross` Set as Active + `circle`,
+later visits `circle` only).
+
+## Safe house: the career menu (`FeMainMenu_Sub` with `FeGarageMain`)
+
+The same package as the main menu's career list, with other entries, left to right: WORLD MAP, FREE ROAM,
+CUSTOMIZATION, CAR SELECT, CREW, ... `left` does not wrap (it stops on WORLD MAP). Loaded from the main menu it
+opens on WORLD MAP; after JumpToSafeHouse from free roam it opens on FREE ROAM, so a plain `cross` drives straight
+out again (run newcar7 alternated free roam and safe house that way). `left left cross` opens the world map in
+both cases, and on the main menu's list (RESUME CAREER leftmost) it resumes.
+
+Rule order matters: `FeDialog/FeMainMenu_Sub=down cross` must stand before the plain `FeDialog=cross`, or the bot
+answers No and loops between the list and the question.
+
+```
+fe_bot=DEMO_SPLASH=cross,MC_List=down cross,FeDialog/FeMainMenu_Sub=down cross,FeDialog/FeCrewLogo=wait down cross,FeDialog/FeCrewManagement=down cross,FeDialog=cross,FeMainMenu_Sub=right cross,FeMainMenu_Sub=wait wait wait wait,FeMainMenu_Sub=left left cross,Keyboard=cross cross cross start,FeCarClassSelect=start,FeCrewLogo=cross,FeMainMenu=cross,WorldMapMain=wait wait wait start wait wait,FeWorldMapQuickList=rightv cross,FePostRaceResults=cross,FeSmsMessage=cross,FeCrewManagement=wait wait,FeCrewManagement=cross wait wait circle,@roam=wait,.fng=wait wait shot cross
+ai_drive=on
+bot_crew_any=on
+skip_movies=on
+```
+
+After the third race the crew screen offers a second member: "Are you sure you want to hire SAL?" with No
+highlighted; `cross` answers No and the question returns at once (run newcar9 looped there), so the crew dialog rule
+is `down cross` (on the one-button notices `down` does nothing).
+
+The last rule, `.fng=wait wait shot cross`, matches every package: a screen without a rule gets a screenshot and a
+confirm press instead of standing there (the rules before it win). The bot's race extras `bot_nitrous` and
+`bot_power_gear` must be off: with them the crew lesson's last step never completes (run newcar1). Do not load this
+path with the new profile still on the Vita: the profile list is then name, aaa, Turbo, abi and `down cross` loads
+aaa. The game autosaves at fixed points only (end of the lesson, after race 1), so a later probe continues from
+there: work/nfscvita_newcareer_cont.cfg (`MC_List=down cross` with the profile present, `FeMainMenu_Sub=left left
+cross`). Full settings: work/nfscvita_newcareer.cfg. Timing: lesson done at about 13 min, first real race at 17 min.
+
+Saves: run it through work/career_soak.sh with its own SOAK_DIR (the user's three saves are put back and compared
+afterwards); the new profile is an extra folder on the Vita.
 
 ### Career loop (long soak: races, free roam, crew screens)
 
@@ -210,6 +284,9 @@ Also on by default with `ai_drive=on` since 2026-12-20 (each `=off` turns it off
   left (`left cross` = Restart, then `FeDialog=cross` picks Cancel: a loop). Order to the right: EXIT, PHOTO (opens
   FePhotoMode, leave with `circle`), then OPTIONS: `FePauseMain=right right right cross` -> FePauseOptionsMain;
   `cross` there = Audio (FeOptionsScreen, `circle` = Done).
+  Video is the next entry: `FePauseOptionsMain=right cross` (FeOptionsScreen again; `circle` = Done resets the
+  device even without a change, about 1.2 s). Audio then Video in one run (work/nfscvita_vidopt1.cfg, 2026-12-26):
+  `FePauseOptionsMain=wait shot cross,FePauseOptionsMain=wait right wait shot cross,FePauseOptionsMain=circle,FeOptionsScreen=shot wait wait circle`.
 
 ### My Cars
 
@@ -227,3 +304,11 @@ fe_bot=DEMO_SPLASH=cross,MC_List=cross,FeDialog=cross,FeMainMenu.fng=right right
 
 Screens: FeMainMenu -> FeOnlineGameType (Quick Match / Custom Match) -> login and lobby (needs the Warehouse server,
 docs/STATUS.md "Online").
+
+### Free roam: the message at every start
+
+Every free-roam start (a `boot_race=on` run, the drive after a race, leaving the safehouse) opens `FeSmsMessage.fng`
+(a text message such as the discount offer). It holds control until a button closes it: the bot does not drive, and
+bot tools that wait for free roam (`bot_sweep`, `bot_warp_gps`, `bot_safehouse_s`) wait with it. Every free-roam
+cfg needs `fe_log=on` and `fe_bot=FeSmsMessage=cross,FeDialog=cross,@roam=wait` (or `auto_input=30-90:cross:tap`).
+Lost a run to it on 2026-12-23 (sweepc).

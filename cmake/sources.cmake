@@ -39,6 +39,7 @@ set(NFSU_PLATFORM_SOURCES
   src/platform/mmx_selftest.cpp
   src/platform/fpu_selftest.cpp
   src/platform/gxm/gxm_device.cpp
+  src/platform/gxm/gpu_time.cpp
   src/platform/gxm/gxm_render.cpp
 )
 
@@ -138,6 +139,10 @@ set(NFSU_GAME_PORT_SOURCES
   src/nfsc/texturepacks.cpp
   src/nfsc/widescreen.cpp
 )
+# A local experiment that is not part of the repository: built only where the file exists.
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../src/nfsc/mixer_split.cpp")
+  list(APPEND NFSU_GAME_PORT_SOURCES src/nfsc/mixer_split.cpp)
+endif()
 
 # Runtime sources that include headers generated from the game binary (nfsc_layout.h).
 set(NFSU_GENERATED_HEADER_SOURCES

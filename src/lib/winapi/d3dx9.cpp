@@ -552,6 +552,12 @@ void markEffectValuesDirty()
             v->markDirty();
 }
 
+static bool gradeWithLut()
+{
+    static pf::LazyBool lut_setting;
+    return lut_setting.get("debug_post_lut", true);
+}
+
 int effectSamplerStage(const EffectDraw& effect, uint32_t slot)
 {
     // World: stages 1 and 2 hold the projected headlight's textures (cworldhl; unused by cworld).
@@ -559,7 +565,7 @@ int effectSamplerStage(const EffectDraw& effect, uint32_t slot)
         return slot < (effect.pad[0] == 1 ? 4u : 3u) ? int(slot) : -1;
     // Screen: pass 2-3 (visual treatment) samples stages 0-3: scene, vignette, bloom, LUT (d3dx9_fx.cpp); pass 4
     // (headlight combine) stages 0-1: reflection, headlight.
-    if (effect.kind == EffectKindCarbonScreen && (effect.pass == 2 || effect.pass == 3))
+    if (effect.kind == EffectKindCarbonScreen && (effect.pass == 2 || effect.pass == 3 || effect.pass == 6))
         return slot < 4 ? int(slot) : -1;
     if (effect.kind == EffectKindCarbonScreen && effect.pass == 4)
         return slot < 2 ? int(slot) : -1;
@@ -743,7 +749,9 @@ void effectBinding(const EffectDraw& effect, const float* own, const float* shar
         // 3 without it, 4 road reflection colour + headlight alpha, 5 picture-in-picture (scene + mask alpha).
         b.vertexProgram = render::VpCScreen;
         b.fragmentProgram = effect.pass == 1 ? render::FpCPost : effect.pass == 4 ? render::FpCHeadlightCombine
-                          : effect.pass == 5 ? render::FpCPip : effect.pass >= 2 ? render::FpCVt : render::FpCScreen;
+                          : effect.pass == 5 ? render::FpCPip
+                          : effect.pass == 6 && gradeWithLut() ? render::FpCVtLut   // 6: 2 with the padded LUT
+                          : effect.pass >= 2 ? render::FpCVt : render::FpCScreen;
         b.samplerCount = effect.pass == 4 || effect.pass == 5 ? 2 : effect.pass >= 2 ? 4 : 1;
         for (uint32_t i = 0; i < b.samplerCount; ++i)
             b.samplers[i] = samplerOf(render::AddressClamp, false);
@@ -999,13 +1007,13 @@ void effectFragmentConstants(const EffectDraw& effect, const float* own, const f
         memcpy(c.mode, own + s_offsets[PTextureOffset], sizeof(c.mode));
         return;
     }
-    if (effect.kind == EffectKindCarbonScreen && (effect.pass == 2 || effect.pass == 3))
+    if (effect.kind == EffectKindCarbonScreen && (effect.pass == 2 || effect.pass == 3 || effect.pass == 6))
     {
         render::CVtFragmentConstants& c = *reinterpret_cast<render::CVtFragmentConstants*>(out);
         memcpy(c.params, own + s_offsets[PTextureOffset], sizeof(c.params));
         // debug_post_lut / debug_post_vignette (development, default on): off leaves that step out.
-        static pf::LazyBool lut_setting, vignette_setting;
-        c.params[2] = effect.pass == 2 && lut_setting.get("debug_post_lut", true) ? 1.0f : 0.0f;
+        static pf::LazyBool vignette_setting;
+        c.params[2] = effect.pass != 3 && gradeWithLut() ? 1.0f : 0.0f;
         if (!vignette_setting.get("debug_post_vignette", true))
             c.params[3] = 0.0f;
         return;

@@ -697,7 +697,12 @@ public:
     // AtlasSize x AtlasSize side by side, resampled when the volume has another size. Rebuilt after the guest wrote
     // the levels (levelAddress hands them out); null for formats other than A8R8G8B8 / X8R8G8B8.
     enum { AtlasSize = 32 };
+    // The atlas with its edge texels and edge slices repeated around it, 34 slices of 34 x 34 (cvtlut_f.cg, which then
+    // needs no clamps): setting vt_padded_lut, default on (checked against cvt_f inside one run with debug_ab: 99 % of the
+    // pixels equal, the rest 1 of 255). Off: 32 slices of 32 x 32 for cvt_f.cg.
+    static bool paddedAtlas();
     const render::TextureStorage* atlas() const;
+    const render::TextureStorage* atlas(bool padded) const;
 
     HRESULT GetDevice(WinApplication* app, x86::CPU& cpu, x86::reg32* device);
     DWORD SetPriority(WinApplication* app, x86::CPU& cpu, DWORD priority);
@@ -721,8 +726,8 @@ private:
     MemMap*                 m_memory = nullptr;
     std::vector<uint32_t>   m_offsets;      // per level, into m_memory
     std::vector<bool>       m_locked;
-    mutable render::TextureStorage* m_atlas = nullptr;
-    mutable bool            m_atlasDirty = true;
+    mutable render::TextureStorage* m_atlas[2] = {};    // [padded]
+    mutable bool            m_atlasDirty[2] = { true, true };
 };
 
 // IDirect3DQuery9 (Carbon): an event query is always finished, an occlusion query always sees QueryVisiblePixels

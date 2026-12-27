@@ -122,12 +122,46 @@ static bool isPortName(const char* name)
         && name[3] <= '9' && (name[4] == 0 || name[4] == ':');
 }
 
+// Opening and closing a file are file I/O like the read and the seek: without the execution lock. Run hitch9
+// (2026-12-24): after waits of 200 ms for the lock the holder's last call was CloseHandle (the file worker, guest
+// thread #6) or CreateFileA (guest thread #11), and the game thread waited up to 0.55 s for it as a race ended.
+// Setting open_close_unlocked=off: under the lock, as before.
+static bool openCloseUnlocked()
+{
+    static pf::LazyBool setting;
+    return setting.get("open_close_unlocked", true);
+}
+
+static void noteSlowFileCall(const char* what, const char* name, x86::reg32 handle, uint64_t us, bool unlocked)
+{
+    static std::atomic<uint32_t> s_slow{0};
+    if (us >= 20000 && s_slow.fetch_add(1, std::memory_order_relaxed) < 200)
+        pf::logInfo("file: %s of %s (handle 0x%x) took %u ms, %s the execution lock, on guest thread %u", what, name,
+                    unsigned(handle), unsigned(us / 1000), unlocked ? "without" : "holding",
+                    unsigned(win32::Thread::currentThreadId()));
+}
+
 BOOL CloseHandle(WinApplication* app, x86::CPU& cpu,
                  HANDLE hObject)
 {
-    RC_USE(cpu);
     if (!hObject || hObject == CurrentProcessHandle || hObject == CurrentThreadHandle)
         return 1;
+    if (dynamic_cast<win32::File*>(app->getResource(hObject)))
+    {
+        const bool unlocked = openCloseUnlocked();
+        if (unlocked)
+        {
+            pf::perf::blocking(pf::perf::BlockFile);
+            app->unlockContext(cpu);
+        }
+        const uint64_t start = pf::ticksUs();
+        const bool freed = app->freeResource(hObject);
+        const uint64_t took = pf::ticksUs() - start;
+        if (unlocked)
+            app->lockContext(cpu);
+        noteSlowFileCall("close", "a file", hObject, took, unlocked);
+        return freed ? 1 : 0;
+    }
     return app->freeResource(hObject) ? 1 : 0;
 }
 
@@ -238,7 +272,21 @@ HANDLE CreateFileA(WinApplication* app, x86::CPU& cpu,
         setLastError(app, cpu, error::FileNotFound);
         return HANDLE(-1);
     }
+    // The name is the guest's memory: copied before other guest threads can run.
+    const std::string nameCopy(lpFileName);
+    lpFileName = nameCopy.c_str();
+    const bool unlocked = openCloseUnlocked();
+    if (unlocked)
+    {
+        pf::perf::blocking(pf::perf::BlockFile);
+        app->unlockContext(cpu);
+    }
+    const uint64_t openStart = pf::ticksUs();
     win32::File* file = new win32::File(lpFileName, dwDesiredAccess, dwFlagsAndAttributes, dwCreationDisposition);
+    const uint64_t openUs = pf::ticksUs() - openStart;
+    if (unlocked)
+        app->lockContext(cpu);
+    noteSlowFileCall("open", lpFileName, 0, openUs, unlocked);
     if (*file)
     {
         static const bool s_fileLog = pf::Config::getBool("file_log", false);
@@ -623,6 +671,10 @@ static void critSecTraced(x86::reg32 section, uint32_t us)
     s_stacks.clear();
 }
 
+// Diagnostic (src/nfsc/mixer_split.cpp): the waits for critical sections of one unlocked host thread.
+std::atomic<int> g_watchedThread{0};
+std::atomic<uint32_t> g_watchedCritWaits{0}, g_watchedCritWaitUs{0};
+
 void EnterCriticalSection(WinApplication* app, x86::CPU& cpu,
                           LPCRITICAL_SECTION lpCriticalSection)
 {
@@ -639,6 +691,11 @@ void EnterCriticalSection(WinApplication* app, x86::CPU& cpu,
             (*lpCriticalSection)->lock();
             s_unlockedWaiting.store(nullptr);
             const uint32_t waited = pf::ticksUsLow() - start;
+            if (int(sceKernelGetThreadId()) == g_watchedThread.load(std::memory_order_relaxed))
+            {
+                g_watchedCritWaits.fetch_add(1, std::memory_order_relaxed);
+                g_watchedCritWaitUs.fetch_add(waited, std::memory_order_relaxed);
+            }
             pf::timeline::span(pf::timeline::KindCritWait, start, start + waited,
                                x86::reg32(reinterpret_cast<uintptr_t>(lpCriticalSection) - uintptr_t(g_guestBase)));
             static uint32_t s_logged = 0;
@@ -1447,6 +1504,8 @@ BOOL MoveFileA(WinApplication* app, x86::CPU& cpu,
     const std::string to = File::hostPath(lpNewFileName);
     struct stat status;
     // MoveFile fails when the target exists.
+    File::forget(from);
+    File::forget(to);
     if (stat(to.c_str(), &status) == 0 || rename(from.c_str(), to.c_str()) != 0)
         return 0;
     return 1;
@@ -1558,8 +1617,23 @@ BOOL ReadFile(WinApplication* app, x86::CPU& cpu,
     }
     else if (s_readSkipHook && s_readSkipHook(lpBuffer, nNumberOfBytesToRead))
     {
-        // The data is read elsewhere (city_packs.cpp): the file position moves on as after the read.
+        // The data is read elsewhere (city_packs.cpp): the file position moves on as after the read. A seek, so
+        // without the execution lock like SetFilePointer.
+        // (setting seek_unlocked, as there; run hitch9: the file worker held the lock 200 ms with ReadFile as its
+        // last call, and this is ReadFile's only file call under the lock).
+        static pf::LazyBool unlockedSetting;
+        const bool unlocked = unlockedSetting.get("seek_unlocked", true);
+        if (unlocked)
+        {
+            pf::perf::blocking(pf::perf::BlockFile);
+            app->unlockContext(cpu);
+        }
+        const uint64_t start = pf::ticksUs();
         f->seek(1, x86::sreg32(nNumberOfBytesToRead));
+        const uint64_t took = pf::ticksUs() - start;
+        if (unlocked)
+            app->lockContext(cpu);
+        noteSlowFileCall("seek past a skipped read", "a file", hFile, took, unlocked);
         if (lpNumberOfBytesRead)
             *lpNumberOfBytesRead = nNumberOfBytesToRead;
         return 1;
@@ -1570,11 +1644,17 @@ BOOL ReadFile(WinApplication* app, x86::CPU& cpu,
         app->unlockContext(cpu);
         const bool timed = pf::perf::hitch();
         const uint32_t start = timed ? pf::perf::now() : 0;
-        const uint64_t readStart = nNumberOfBytesToRead >= 4 * 1024 * 1024 ? pf::ticksUs() : 0;
+        // Logged: reads of 4 MB or more, and any read that took 100 ms (with the thread: a read on the game thread
+        // is a frame of that length).
+        const uint64_t readStart = pf::ticksUs();
         BOOL result = f->read(lpBuffer, nNumberOfBytesToRead, lpNumberOfBytesRead);
-        if (readStart)
-            pf::logInfo("file: read of %u bytes into 0x%08x (handle 0x%x) took %u ms, result %d", unsigned(nNumberOfBytesToRead),
-                        unsigned(lpBuffer), unsigned(hFile), unsigned((pf::ticksUs() - readStart) / 1000), int(result));
+        const uint64_t readUs = pf::ticksUs() - readStart;
+        static std::atomic<uint32_t> s_slowReads{0};
+        if (nNumberOfBytesToRead >= 4 * 1024 * 1024
+            || (readUs >= 100000 && s_slowReads.fetch_add(1, std::memory_order_relaxed) < 400))
+            pf::logInfo("file: read of %u bytes into 0x%08x (handle 0x%x) took %u ms, result %d, on guest thread %u",
+                        unsigned(nNumberOfBytesToRead), unsigned(lpBuffer), unsigned(hFile), unsigned(readUs / 1000),
+                        int(result), unsigned(win32::Thread::currentThreadId()));
         if (timed)
         {
             pf::perf::event(pf::perf::EventFileUs, pf::perf::now() - start);
@@ -1775,7 +1855,27 @@ DWORD SetFilePointer(WinApplication* app, x86::CPU& cpu,
         }
         *lpDistanceToMoveHigh = 0;
     }
+    // The seek is file I/O like the read: without the execution lock. Run hitch1 (2026-12-23): each time the game
+    // thread had waited 200 ms for the lock while driving, the holder was the game's file worker (guest thread #6)
+    // with this import as its last call (up to 0.8 s per wait, 1.4-1.7 s per 10 s in the worst windows of long1).
+    // Setting seek_unlocked=off: the seek under the lock, as before.
+    static pf::LazyBool unlockedSetting;
+    const bool unlocked = unlockedSetting.get("seek_unlocked", true);
+    if (unlocked)
+    {
+        pf::perf::blocking(pf::perf::BlockFile);
+        app->unlockContext(cpu);
+    }
+    const uint64_t start = pf::ticksUs();
     const x86::reg32 position = file->seek(dwMoveMethod, lDistanceToMove);
+    const uint64_t took = pf::ticksUs() - start;
+    if (unlocked)
+        app->lockContext(cpu);
+    static std::atomic<uint32_t> s_slow{0};
+    if (took >= 20000 && s_slow.fetch_add(1, std::memory_order_relaxed) < 400)
+        pf::logInfo("file: seek of handle 0x%x to %d (mode %u) took %u ms, %s the execution lock, on guest thread %u",
+                    unsigned(hFile), int(lDistanceToMove), unsigned(dwMoveMethod), unsigned(took / 1000),
+                    unlocked ? "without" : "holding", unsigned(win32::Thread::currentThreadId()));
     setLastError(app, cpu, position == 0xffffffff ? error::InvalidParameter : error::Success);
     return position;
 }
@@ -1863,7 +1963,15 @@ DWORD SleepEx(WinApplication* app, x86::CPU& cpu,
     const bool held = app->holdsContext(cpu);
     if (held)
         app->unlockContext(cpu);
-    if (dwMilliseconds <= Slice)
+    // The paced (EA mixer) thread, unlocked: its sleeps are counted, and its 1 ms sleep can be shorter.
+    const bool paced = !held && winmm::pacedUnlocked(app, cpu);
+    const uint32_t lateUs = paced && dwMilliseconds == 1 ? winmm::pacedLateSleepUs() : 0;
+    const uint64_t pacedStart = paced ? pf::ticksUs() : 0;
+    if (lateUs)
+    {
+        pf::sleepUs(lateUs);
+    }
+    else if (dwMilliseconds <= Slice)
     {
         win32::Thread::sleep(dwMilliseconds);
     }
@@ -1877,6 +1985,8 @@ DWORD SleepEx(WinApplication* app, x86::CPU& cpu,
             pf::sleepUs(uint32_t(std::min<uint64_t>(left, Slice * 1000)));
         }
     }
+    if (paced)
+        winmm::pacedSlept(dwMilliseconds, uint32_t(pf::ticksUs() - pacedStart));
     if (held)
         app->lockContext(cpu);
     winmm::pacedWoke(app, cpu);
