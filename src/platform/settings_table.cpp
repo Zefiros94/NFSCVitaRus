@@ -40,6 +40,7 @@ const Setting s_table[] =
     ENUM("gfx_detail", Display, 0, "low|medium|high", "The game's detail preset, applied on the next start after a change; higher is slower. Video menu changes are kept until then.", 0),
     ENUM("shader_detail", Display, 1, "vita|game", "Shader detail of the world. game (default) keeps the Video menu's choice: the Medium and High presets draw per-pixel road lighting with the headlight beam (about 1 fps slower on High); vita keeps the lower level of the Low preset, also after a change in the Video menu.", 0),
     ENUM("motion_blur", Display, 0, "off|game", "Motion blur in races (High preset). It adds about 40 render passes a frame: a High race runs at about 26 fps without it and 20 with it; game keeps the Video menu's choice.", 0),
+    INT("texture_sharpness", Display, 0, 0, 4, 1, "Sharper distant textures; higher may shimmer.", 0),
     ENUM("racing_resolution", Display, 0, "640x480|736x416|800x448|960x544|manual", "Resolution races are drawn in. 640x480 and 960x544 (the Vita's screen) are fixed: the Video menu cannot change them. manual takes the Video menu's choice (up to 1280x960); bigger sizes cost a lot of speed for little sharpness on the Vita's screen.", 0),
     BOOL("game_gamma", Display, 1, "Apply the game's Brightness option (Options, Video) to the picture.", 0),
     BOOL("widescreen", Display, 1, "16:9 picture; off is the original 4:3 stretched.", 0),

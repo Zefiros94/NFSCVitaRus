@@ -46,9 +46,9 @@ ok3 = patch_file('src/nfsc/main.cpp', [
     ),
     (
         'Исправление пути реестра (один Electronic Arts)',
-        '"Software\\\\Electronic Arts\\\\Electronic Arts\\\\Need for Speed Carbon"',
-        '"Software\\\\Electronic Arts\\\\Need for Speed Carbon"',
-        'Need for Speed Carbon"'
+        '"Software\\\\Electronic Arts\\\\Electronic Arts\\\\Need for Speed Carbon", true);\n            const char* name',
+        '"Software\\\\Electronic Arts\\\\Need for Speed Carbon", true);\n            const char* name',
+        '"Software\\\\Electronic Arts\\\\Need for Speed Carbon", true);'
     )
 ])
 
@@ -346,8 +346,28 @@ ok_set = patch_file('src/platform/settings_table.cpp', [
     )
 ])
 
+
+# 10. Настройка резкости дальних текстур (texture_sharpness = 0..4, по умолчанию 0)
+ok_sharp1 = patch_file('src/platform/gxm/gxm_render.cpp', [
+    (
+        'Поддержка texture_sharpness в gxm_render.cpp',
+        'sceGxmTextureSetLodBias(&t->texture, 31);',
+        'static const int s_sharp = std::max(0, std::min(4, Config::getInt("texture_sharpness", 0)));\n    sceGxmTextureSetLodBias(&t->texture, 31 - s_sharp);',
+        'texture_sharpness'
+    )
+])
+
+ok_sharp2 = patch_file('src/platform/settings_table.cpp', [
+    (
+        'Добавление texture_sharpness в меню Settings LiveArea',
+        'ENUM("racing_resolution",',
+        'INT("texture_sharpness", Display, 0, 0, 4, 1, "Sharper distant textures; higher may shimmer.", 0),\n    ENUM("racing_resolution",',
+        'texture_sharpness'
+    )
+])
+
 print("-" * 50)
-if all([ok1, ok2, ok3, ok4, ok5, ok6, ok_res1, ok_res2, ok_set]):
+if all([ok1, ok2, ok3, ok4, ok5, ok6, ok_res1, ok_res2, ok_set, ok_sharp1, ok_sharp2]):
     print("ГОТОВО: Все патчи успешно применены! Можно запускать сборку VPK.")
 else:
     print("ВНИМАНИЕ: Некоторые патчи не применились (см. [WARNING] выше). Не собирайте VPK до исправления.")

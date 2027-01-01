@@ -1243,7 +1243,8 @@ render::TextureStorage* FrameRenderer::createTexture(const render::TextureDesc& 
     else
         sceGxmTextureInitSwizzled(&t->texture, t->data, format, desc.width, desc.height, desc.levels);
     // LOD bias 0, the Direct3D default: the field holds bias * 8 + 31.
-    sceGxmTextureSetLodBias(&t->texture, 31);
+    static const int s_sharp = std::max(0, std::min(4, Config::getInt("texture_sharpness", 0)));
+    sceGxmTextureSetLodBias(&t->texture, 31 - s_sharp);
     if (desc.target)
     {
         // Cube target: each face a swizzled colour surface, black until the game draws it.
