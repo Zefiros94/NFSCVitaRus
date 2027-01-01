@@ -45,6 +45,7 @@ namespace nfsc
 
 void sub_727230_guest(win32::WinApplication* app, x86::CPU& cpu);
 void sub_55cfd0_guest(win32::WinApplication* app, x86::CPU& cpu);
+namespace display { extern std::atomic<int> g_probeQueueUs; }      // delay_probe (display_thread.cpp)
 
 namespace
 {
@@ -500,6 +501,13 @@ const reg32 Forgotten = 0xdeadbee0;
 // a fifth of the jobs saw their view's block rewritten before they started; cars drawn with the reflection camera
 // inside the car, wheels and a ghost body off the car), so each job draws with a copy made when it was queued.
 const reg32 ViewBlocks = 0x00b47a90, ViewBlockSize = 0x1e0, ViewBlockCount = (0x00b4af10 - 0x00b47a90) / 0x1e0;
+// A skinned record's pose (+0x3c: matrices of 64 bytes, read by 00714cc0 when the record is drawn, 16 of them picked by
+// the index bytes at +0x1e of its mesh entry, +0x1c) is the character's own, and the animation writes the next frame's
+// into it while the job draws: single body parts of the start girl left her for one frame, 16 to 24 times per race
+// intro (user; run bg2, debug_bone_check). Each job draws with the poses as they were when it was queued: every pose
+// once, up to PoseMatrices matrices in all.
+const reg32 RecordMesh = 0x1c, RecordEffectDraw = 0x20, RecordPose = 0x3c, MeshBoneIndices = 0x1e, MeshBoneCount = 16;
+const uint32_t PoseMatrices = 512, PoseCount = 16;
 // Caches both the job and the game thread use: forgotten on the game thread's side when a job is queued.
 const reg32 ForgetOnSubmit[] = { 0x00ab0b88, 0x00ab0b8c, 0x00a651a4, 0x00b1f2e4, 0x00b1f2e8 };
 const uint32_t TableGroup = 3;
@@ -556,9 +564,11 @@ struct Context
     reg32 groupLo[reloc::GroupCount] = {};
     reg32 list = 0;                             // list copy, RecordCapacity entries of 8 bytes
     reg32 views = 0;                            // copy of the view blocks (ViewBlocks, ViewBlockCount)
+    reg32 poses = 0;                            // copies of the skinned records' poses (PoseMatrices)
     reg32 pool = 0;                             // private pool header
     reg32 realPool = 0;                         // the pool its frees belong to
     reg32 fpscr = 0, fpuControl = 0;
+    uint32_t recordCount = 0;
     std::atomic<int> running{0};                // queued until the job ran
     bool frees = false;                         // a chain to link into realPool
 };
@@ -578,6 +588,95 @@ struct Async
 Async* s_async = nullptr;
 Context* s_jobContext = nullptr;    // the context whose job runs (queue thread)
 bool s_viewCopies = true;           // setting flush_view_copies (default on)
+bool s_poseCopies = true;           // setting flush_pose_copies (default on)
+
+// Setting flush_wrapper_check=on (diagnostics): the effect of every record's wrapper ([[record + 0x2c] + 0x44]) before a
+// job is queued and before it runs. Career run cs36 (2026-12-29) crashed in 0071ecb0 on the queue thread: the wrapper
+// 0xe007d0 held the float 0xbf68c550 there. A bad one is logged with its bytes and gets its last good effect back.
+bool s_wrapperCheck = false;
+
+struct KnownWrapper { reg32 wrapper, effect; };
+KnownWrapper s_known[64];               // written at the queueing only (game thread)
+std::atomic<uint32_t> s_knownCount{0};
+std::atomic<int> s_pulseLogged{0};
+
+// Any thread: every wrapper seen so far still has its effect (0 is a released one: a device reset). The first call after
+// the damage names the step (where, value) it happened in; nothing is repaired here.
+void pulseWrappers(const char* where, reg32 value)
+{
+    const uint32_t count = s_knownCount.load(std::memory_order_acquire);
+    for (uint32_t k = 0; k < count; ++k)
+    {
+        const reg32 now = rc::ld32(s_known[k].wrapper + 0x44);
+        if (now == s_known[k].effect || !now || s_pulseLogged.load(std::memory_order_relaxed) >= 40)
+            continue;
+        s_pulseLogged.fetch_add(1);
+        bool running = false;
+        for (uint32_t i = 0; s_async && i < s_async->count; ++i)
+            running |= s_async->contexts[i].running.load(std::memory_order_acquire) != 0;
+        pf::logError("wrapper_check: %s %08x: wrapper 0x%08x has effect 0x%08x (was 0x%08x), %s", where,
+                     unsigned(value), unsigned(s_known[k].wrapper), unsigned(now), unsigned(s_known[k].effect),
+                     running ? "a job is running" : "no job running");
+        for (reg32 at = s_known[k].wrapper - 0x80; at < s_known[k].wrapper + 0x100; at += 32)
+            pf::logInfo("wrapper_check:  %08x: %08x %08x %08x %08x %08x %08x %08x %08x", unsigned(at),
+                        unsigned(rc::ld32(at)), unsigned(rc::ld32(at + 4)), unsigned(rc::ld32(at + 8)),
+                        unsigned(rc::ld32(at + 12)), unsigned(rc::ld32(at + 16)), unsigned(rc::ld32(at + 20)),
+                        unsigned(rc::ld32(at + 24)), unsigned(rc::ld32(at + 28)));
+    }
+}
+
+void checkWrappers(win32::WinApplication* app, reg32 table, uint32_t n, bool queued)
+{
+    std::atomic<uint32_t>& s_count = s_knownCount;
+    static std::atomic<uint32_t> s_logged{0};
+    static reg32 s_vtable = 0;
+    reg32 last = 0;
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        const reg32 wrapper = rc::ld32(table + i * RecordSize + 0x2c);
+        if (!wrapper || wrapper == last)
+            continue;
+        last = wrapper;
+        const bool readable = win32::MemMap::isGuestRange(wrapper, 0x100);
+        const reg32 effect = readable ? rc::ld32(wrapper + 0x44) : 0;
+        const reg32 vtable = effect && win32::MemMap::isGuestRange(effect, 4) ? rc::ld32(effect) : 0;
+        if (!s_vtable && vtable)
+            s_vtable = vtable;
+        const uint32_t count = s_count.load(std::memory_order_acquire);
+        uint32_t k = 0;
+        while (k < count && s_known[k].wrapper != wrapper)
+            ++k;
+        if (vtable && vtable == s_vtable)
+        {
+            if (!queued)
+                continue;
+            if (k < count)
+                s_known[k].effect = effect;
+            else if (k < 64)
+            {
+                s_known[k] = KnownWrapper{ wrapper, effect };
+                s_count.store(k + 1, std::memory_order_release);
+                pf::logInfo("wrapper_check: wrapper %u at 0x%08x, effect 0x%08x", unsigned(k), unsigned(wrapper),
+                            unsigned(effect));
+            }
+            continue;
+        }
+        if (s_logged.fetch_add(1) < 40)
+        {
+            pf::logError("wrapper_check: %s: record %u of %u, wrapper 0x%08x has effect 0x%08x (was 0x%08x)",
+                         queued ? "queueing" : "running", unsigned(i), unsigned(n), unsigned(wrapper), unsigned(effect),
+                         unsigned(k < count ? s_known[k].effect : 0));
+            for (reg32 at = 0; readable && at < 0x100; at += 32)
+                pf::logInfo("wrapper_check:  +%02x %08x %08x %08x %08x %08x %08x %08x %08x", unsigned(at),
+                            unsigned(rc::ld32(wrapper + at)), unsigned(rc::ld32(wrapper + at + 4)),
+                            unsigned(rc::ld32(wrapper + at + 8)), unsigned(rc::ld32(wrapper + at + 12)),
+                            unsigned(rc::ld32(wrapper + at + 16)), unsigned(rc::ld32(wrapper + at + 20)),
+                            unsigned(rc::ld32(wrapper + at + 24)), unsigned(rc::ld32(wrapper + at + 28)));
+        }
+        if (readable && k < count)
+            app->getMemory<reg32>(wrapper + 0x44) = s_known[k].effect;
+    }
+}
 
 // The pool node chain of a context's job, linked into its pool; game thread, job done.
 void linkFrees(Context& c)
@@ -608,6 +707,9 @@ void linkFrees(Context& c)
 void runJob(win32::WinApplication* app, x86::CPU& queueCpu)
 {
     const uint32_t t0 = pf::ticksUsLow();
+    if (const int spin = display::g_probeQueueUs.load(std::memory_order_relaxed))    // delay_probe (display_thread.cpp)
+        while (int32_t(pf::ticksUsLow() - t0) < spin)
+            ;
     Async& a = *s_async;
     const reg32 index = app->getMemory<reg32>(queueCpu.esp + 4);
     Context& c = a.contexts[index];
@@ -633,11 +735,18 @@ void runJob(win32::WinApplication* app, x86::CPU& queueCpu)
                 if (rc::ld32(c.platAt + w * 4) != c.vw[w])
                     s_vwChangedStart[w].fetch_add(1, std::memory_order_relaxed);
     }
+    if (s_wrapperCheck)
+    {
+        pulseWrappers("before job", index);
+        checkWrappers(app, c.groupAt[TableGroup], c.recordCount, false);
+    }
     win32::d3d9::bridge::jobBegin();
     s_jobContext = &c;
     sub_727230_guest(app, cpu);
     s_jobContext = nullptr;
     win32::d3d9::bridge::jobEnd();
+    if (s_wrapperCheck)
+        pulseWrappers("after job", index);
     if (s_check)
     {
         const reg32 table = c.groupAt[TableGroup];
@@ -676,8 +785,10 @@ void startAsync(win32::WinApplication& app)
     a->app = &app;
     a->count = uint32_t(std::min(std::max(pf::Config::getInt("flush_contexts", 4), 1), int(MaxContexts)));
     s_check = pf::Config::getBool("flush_check", false);
+    s_wrapperCheck = pf::Config::getBool("flush_wrapper_check", false);
     s_fenceAtPresent = std::string(pf::Config::getString("flush_fence", "render")) == "present";
     s_viewCopies = pf::Config::getBool("flush_view_copies", true);
+    s_poseCopies = pf::Config::getBool("flush_pose_copies", true);
     // Group spans and the context layout.
     reg32 lo[reloc::GroupCount], hi[reloc::GroupCount];
     for (uint32_t g = 0; g < reloc::GroupCount; ++g)
@@ -699,7 +810,8 @@ void startAsync(win32::WinApplication& app)
     }
     const uint32_t listAt = bytes, poolAt = listAt + RecordCapacity * 8;
     const uint32_t viewsAt = (poolAt + PoolHeaderBytes + 15) & ~15u;
-    bytes = viewsAt + ViewBlockCount * ViewBlockSize;
+    const uint32_t posesAt = (viewsAt + ViewBlockCount * ViewBlockSize + 15) & ~15u;
+    bytes = posesAt + PoseMatrices * 64;
     for (uint32_t i = 0; i < a->count; ++i)
     {
         Context& c = a->contexts[i];
@@ -714,6 +826,7 @@ void startAsync(win32::WinApplication& app)
         c.list = base + listAt;
         c.pool = base + poolAt;
         c.views = base + viewsAt;
+        c.poses = base + posesAt;
     }
     // The job CPU: a thread block and stack of its own.
     win32::MemMap* block = new win32::MemMap(win32::teb::Size, win32::MemMap::Low);
@@ -736,6 +849,68 @@ void startAsync(win32::WinApplication& app)
     pf::logInfo("flush_offload: asynchronous flush jobs on the Direct3D queue, %u contexts of %u KB, %u relocated "
                 "ranges in %u groups", unsigned(a->count), unsigned(bytes / 1024), unsigned(reloc::RangeCount),
                 unsigned(reloc::GroupCount));
+}
+
+// Copies the poses of the n records in table (a job's copy) and points the records at them. A pose that no longer fits
+// keeps its live matrices.
+void copyPoses(win32::WinApplication* app, const Context& c, reg32 table, uint32_t n)
+{
+    struct Pose { reg32 from, to; uint32_t count; };
+    Pose poses[PoseCount];
+    uint32_t used = 0, matrices = 0, left = 0;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            const reg32 record = table + i * RecordSize;
+            const reg32 from = rc::ld32(record + RecordPose);
+            if (!from || rc::ld32(record + RecordEffectDraw))
+                continue;
+            uint32_t k = 0;
+            while (k < used && poses[k].from != from)
+                ++k;
+            if (pass == 1)
+            {
+                if (k < used && poses[k].to)
+                    rc::st32(record + RecordPose, poses[k].to);
+                continue;
+            }
+            if (k == used)
+            {
+                if (used == PoseCount)
+                {
+                    ++left;
+                    continue;
+                }
+                poses[used++] = Pose{ from, 0, 0 };
+            }
+            const x86::reg8* const indices = &app->getMemory<x86::reg8>(rc::ld32(record + RecordMesh) + MeshBoneIndices);
+            for (uint32_t b = 0; b < MeshBoneCount; ++b)
+                poses[k].count = std::max(poses[k].count, uint32_t(indices[b]) + 1);
+        }
+        if (!used)
+            return;
+        for (uint32_t k = 0; k < used && pass == 0; ++k)
+        {
+            if (matrices + poses[k].count > PoseMatrices
+                || !win32::MemMap::isGuestRange(poses[k].from, poses[k].count * 64))
+            {
+                ++left;
+                continue;
+            }
+            poses[k].to = c.poses + matrices * 64;
+            memcpy(&app->getMemory<x86::reg8>(poses[k].to), &app->getMemory<x86::reg8>(poses[k].from), poses[k].count * 64);
+            matrices += poses[k].count;
+        }
+    }
+    static uint32_t s_most = 0, s_leftLogged = 0;
+    if (matrices > s_most + 32 || (left && !s_leftLogged))
+    {
+        s_most = std::max(s_most, matrices);
+        s_leftLogged |= left;
+        pf::logInfo("flush_offload: %u poses copied for a job, %u matrices of %u; %u left live", unsigned(used),
+                    unsigned(matrices), unsigned(PoseMatrices), unsigned(left));
+    }
 }
 
 // Game thread: queues the flush the guest called (cpu: its call, return address at esp).
@@ -771,6 +946,11 @@ void submitAsync(win32::WinApplication* app, x86::CPU& cpu)
     if (n > RecordCapacity)
         n = RecordCapacity;
     memcpy(&app->getMemory<x86::reg8>(c.groupAt[TableGroup]), &app->getMemory<x86::reg8>(RecordTable), n * RecordSize);
+    c.recordCount = n;
+    if (s_wrapperCheck)
+        checkWrappers(app, c.groupAt[TableGroup], n, true);
+    if (s_poseCopies)
+        copyPoses(app, c, c.groupAt[TableGroup], n);
     if (s_check)
     {
         c.hashes.resize(size_t(n) * CheckFieldCount);
@@ -871,6 +1051,25 @@ void flushFence()
             pf::sleepUs(50);
     ++a->fences;
     a->fenceUs += pf::ticksUsLow() - t0;
+}
+
+// Setting load_fence: flushFence before a section's chunks are loaded and before a parked pass goes on (load_slice.cpp).
+// 006b4760 finishes loaded files whatever the callback queue holds, so the fence in load_trace.cpp misses them; the
+// first buffer the loader made waited for the queue until buffer_queue (career run cs36, 2026-12-29: a crash in a job
+// while the game thread loaded solids). That crash came from the dead lock of the object table (std::mutex, d3d9.cpp).
+// Default off: it costs 0.7 fps (lf1-lf6), and four career runs without it (fxa1-4) were as clean as three with it.
+void loadFence()
+{
+    static pf::LazyBool setting;
+    if (setting.get("load_fence", false))
+        flushFence();
+}
+
+// flush_wrapper_check: one step of the game thread is over.
+void wrapperPulse(const char* where, reg32 value)
+{
+    if (__builtin_expect(s_wrapperCheck, 0))
+        pulseWrappers(where, value);
 }
 
 // Present (after its drain: every job ran): the pool chains, and the 10 s line.

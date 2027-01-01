@@ -44,7 +44,7 @@ int stateReport(char* text, int size);
     X(cworldhl_v) X(cworldhl_f) X(cworldhl_f_atest) \
     X(cpost_f) X(cpost_f_atest) X(cvt_f) X(cvt_f_atest) X(chlcomb_f) X(chlcomb_f_atest) X(cpip_f) X(cpip_f_atest) \
     X(cfe_v) X(cfe_f) X(cfe_f_atest) X(cworldrf_v) X(cworldrf_f) X(cworldrf_f_atest) \
-    X(cvtlut_f) X(cvtlut_f_atest)
+    X(cvtlut_f) X(cvtlut_f_atest) X(csky2_v) X(csky2_f) X(csky2_f_atest)
 
 extern "C" {
 #define NFSU_DECLARE_SHADER(name) extern const unsigned char shader_##name[];
@@ -426,6 +426,20 @@ bool GpuHeap::addChunk(uint32_t minimum)
                     unsigned(UserFloor / 1024), unsigned(freeUser / 1024));
         }
     }
+    if (uid < 0 && (phycont || m_type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW))
+    {
+        // Everything else is full: the movie decoder's phycont reserve, in the smallest chunks. A vertex buffer that
+        // fails ends the game (a race load on Medium details, run cs30 2026-12-28: 173 KB missing, 18 MB in the reserve);
+        // a movie without the reserve plays from the software decoder. The chunk goes back once it is empty (trimEmpty).
+        // Setting gpu_reserve_borrow (default on).
+        static const bool s_borrow = Config::getBool("gpu_reserve_borrow", true);
+        size = alignUp(std::max<uint32_t>(minimum, 1024u * 1024u), 1024u * 1024u);
+        if (s_borrow)
+            uid = allocChunk(m_name, SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW, &size, minimum);
+        if (uid >= 0)
+            logInfo("gxm: %s heap: all other memory used up, +%u KB chunk from the movie decoder's reserve", m_name,
+                    unsigned(size / 1024));
+    }
     if (uid < 0)
         return false;
     void* base = nullptr;
@@ -461,6 +475,27 @@ uint32_t GpuHeap::largestHole() const
         if (!c->bySize.empty())
             largest = std::max(largest, c->bySize.rbegin()->first);
     return largest;
+}
+
+uint32_t GpuHeap::holesFor(uint32_t size) const
+{
+    uint32_t n = 0;
+    for (const Chunk* c : m_chunks)
+        for (auto it = c->bySize.lower_bound(std::make_pair(size, 0u)); it != c->bySize.end(); ++it)
+            n += it->first / size;
+    return n;
+}
+
+// addChunk's order: phycont above the reserve, video memory, main memory above its 6 MB floor; then only the reserve.
+bool GpuHeap::onlyReserveLeft()
+{
+    static const int s_reserve = std::max(0, Config::getInt("phycont_reserve_kb", 18432)) * 1024;
+    const int megabyte = 1024 * 1024;
+    SceKernelFreeMemorySizeInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    return sceKernelGetFreeMemorySize(&info) >= 0 && info.size_phycont < s_reserve + megabyte
+        && info.size_cdram < megabyte && info.size_user < 7 * megabyte;
 }
 
 void GpuHeap::failed(uint32_t size)
@@ -617,6 +652,23 @@ bool FrameRenderer::init(SceGxmContext* context, SceGxmShaderPatcher* patcher, v
     logInfo("gxm: sky draws %s (sky_draw_order=%s)", m_skyLate ? "after the opaque world" : "in game order",
             m_skyLate ? "late" : "game");
     m_sortToggle = uint32_t(std::max(0, Config::getInt("debug_sort_toggle", 0)));
+    // Default off: 0.0-0.85 ms of ~29 ms GPU time per frame in a race (run gt159), no fps change.
+    m_copyAlias = Config::getBool("copy_alias", false);
+    m_aliasToggle = uint32_t(std::max(0, Config::getInt("debug_copy_alias_toggle", 0)));
+    if (m_copyAlias)
+        logInfo("gxm: scene copies left out while only the passes after them read them (copy_alias=on)");
+    // debug_gpu_squat_kb: takes that much video memory out of use, to test what happens when it runs out.
+    const int squat = Config::getInt("debug_gpu_squat_kb", 0);
+    if (squat > 0)
+        logInfo("gxm: debug_gpu_squat_kb: %d KB of video memory taken: 0x%08X", squat,
+                unsigned(sceKernelAllocMemBlock("squat", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                                                alignUp(uint32_t(squat) * 1024u, 256u * 1024u), nullptr)));
+    // debug_phycont_squat_kb: the same for physically contiguous memory (the movie decoder's).
+    const int phycontSquat = Config::getInt("debug_phycont_squat_kb", 0);
+    if (phycontSquat > 0)
+        logInfo("gxm: debug_phycont_squat_kb: %d KB taken: 0x%08X", phycontSquat,
+                unsigned(sceKernelAllocMemBlock("squat2", SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW,
+                                                alignUp(uint32_t(phycontSquat) * 1024u, 1024u * 1024u), nullptr)));
     m_textureHeap = new GpuHeap("gxm_textures", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, 16 * 1024 * 1024,
                                 SCE_GXM_MEMORY_ATTRIB_RW);
     // Phycont memory: nothing else uses that pool, and every MB the buffers leave in main memory goes to the guest
@@ -964,6 +1016,7 @@ void FrameRenderer::destroy(int kind, void* object)
     {
         Buffer* b = static_cast<Buffer*>(object);
         m_bufferHeap->free(b->data);
+        m_textureHeap->free(b->data);          // allocateFrom's last resort; does nothing for another heap's memory
         delete b;
     }
 }
@@ -973,7 +1026,17 @@ void FrameRenderer::release(render::TextureStorage* texture)
     if (texture == s_cubeTarget)
         s_cubeTarget = nullptr;
     if (texture)
+    {
+        // aliasCopies (render thread) drops its entries for it; more than the ring holds: all entries go.
+        while (m_releasedLock.test_and_set(std::memory_order_acquire))
+        {
+        }
+        if (m_releasedCount < 8)
+            m_releasedTextures[m_releasedCount] = texture;
+        ++m_releasedCount;
+        m_releasedLock.clear(std::memory_order_release);
         m_pending.push_back(Pending{ 0, texture, m_lastIndex + 1 });
+    }
 }
 
 void FrameRenderer::release(render::DepthStorage* depth)
@@ -989,6 +1052,22 @@ void FrameRenderer::release(render::BufferStorage* buffer)
 }
 
 // ---- Resources (game thread) ---------------------------------------------------------------------------------------
+
+uint32_t FrameRenderer::texturesFit(uint32_t bytes) const
+{
+    const uint32_t need = bytes + 256;
+    SceKernelFreeMemorySizeInfo info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    if (sceKernelGetFreeMemorySize(&info) < 0)
+        return m_textureHeap->holesFor(need);
+    // addChunk's order and granularity: video memory, main memory above its 6 MB floor, phycont.
+    const uint32_t cdram = info.size_cdram > 0 ? uint32_t(info.size_cdram) : 0u;
+    const uint32_t user = info.size_user > 6 * 1024 * 1024 ? uint32_t(info.size_user) - 6u * 1024u * 1024u : 0u;
+    const uint32_t phycont = info.size_phycont > 0 ? uint32_t(info.size_phycont) : 0u;
+    return m_textureHeap->holesFor(need) + cdram / alignUp(need, 256u * 1024u) + user / alignUp(need, 4096u)
+         + phycont / alignUp(need, 1024u * 1024u);
+}
 
 // Textures the game released wait in m_pending until the frame after their release is finished, so a load that
 // releases one world and creates the next can run the heap dry with megabytes about to be freed. Before failing:
@@ -1021,6 +1100,16 @@ void* FrameRenderer::allocateFrom(GpuHeap* heap, uint32_t bytes, uint32_t alignm
             return p;
         }
     }
+    // Before a buffer borrows from the movie decoder's reserve: a hole in the texture heap. Three 1 MB chunks of buffers
+    // were what the boss movie's decoder lacked, with 6 MB of holes there (user's session, 2026-12-30).
+    if (heap == m_bufferHeap && GpuHeap::onlyReserveLeft() && (p = m_textureHeap->allocate(bytes, alignment, false)))
+    {
+        static uint32_t s_spared = 0;
+        if (++s_spared <= 4 || s_spared % 256 == 0)
+            logInfo("gxm: %u KB of buffers placed in the texture heap instead of the movie decoder's reserve (%u times)",
+                    bytes / 1024, unsigned(s_spared));
+        return p;
+    }
     p = heap->allocate(bytes, alignment);
     if (p)
         return p;
@@ -1049,6 +1138,17 @@ void* FrameRenderer::allocateFrom(GpuHeap* heap, uint32_t bytes, uint32_t alignm
     p = heap->allocate(bytes, alignment);
     if (p)
         return p;
+    // A vertex or index buffer that fails ends the game (call to address 0), a texture that fails is only missing: the
+    // buffer takes a hole in the texture heap (run mv2, 2026-12-28: 4 KB missing, 8 MB of holes there). destroy()
+    // gives it back to the heap that holds it.
+    if (heap == m_bufferHeap && (p = m_textureHeap->allocate(bytes, alignment, false)))
+    {
+        static uint32_t s_lent = 0;
+        if (++s_lent <= 4 || s_lent % 256 == 0)
+            logInfo("gxm: buffer memory used up, %u KB placed in the texture heap (%u times)", bytes / 1024,
+                    unsigned(s_lent));
+        return p;
+    }
     heap->failed(bytes);
     return nullptr;
 }
@@ -1320,18 +1420,25 @@ void FrameRenderer::waitUpload(uint32_t ticket, bool worker)
 {
     if (!ticket)
         return;
-    LockGuard guard(*m_uploadLock);
-    if (!std::binary_search(m_uploading.begin(), m_uploading.end(), ticket))
-        return;
     const bool raise = m_uploadBoost && !worker;
     const uint32_t t0 = ticksUsLow();
+    // Without the lock (uploadDone may take it): the raise comes before it, as in waitWrites.
+    if (ticket < m_firstUploading.load(std::memory_order_acquire))
+        return;
     if (raise)
         jobs::raise(true, m_raisePriority);
-    while (std::binary_search(m_uploading.begin(), m_uploading.end(), ticket))
-        m_uploadDone->wait();
+    bool waited = false;
+    {
+        LockGuard guard(*m_uploadLock);
+        while (std::binary_search(m_uploading.begin(), m_uploading.end(), ticket))
+        {
+            waited = true;
+            m_uploadDone->wait();
+        }
+    }
     if (raise)
         jobs::raise(false, 0);
-    if (!worker)
+    if (!worker && waited)
         noteWriteWait(ticksUsLow() - t0, raise);
 }
 
@@ -1365,26 +1472,33 @@ void FrameRenderer::waitWrites(const render::TextureStorage* texture)
 {
     if (!texture->uploads.load(std::memory_order_acquire))
         return;
-    LockGuard guard(*m_uploadLock);
-    if (!texture->uploads.load(std::memory_order_acquire))
-        return;
     // Runs hitch7-9: once per run a present waited 280-475 ms here at a race start. The writes are posted tasks of the
     // job workers, which run them at priority 81, below every other thread of cores 2 and 3 (the sound thread at 72
     // keeps core 2 for 100-240 ms). While a thread waits here the workers run at the render thread's priority, as
     // the list workers do (raiseWorkers); jobs::raise holds it through the worker's own priority changes.
+    // Raised before the lock is taken: a worker that loses its core while it holds m_uploadLock kept this thread
+    // waiting at the lock itself, unraised and in no log line (timeline tl1, 2026-12-28: 251 ms, all cores idle).
     const uint32_t t0 = ticksUsLow();
     if (m_uploadBoost)
         jobs::raise(true, m_raisePriority);
-    while (texture->uploads.load(std::memory_order_acquire))
-        m_uploadDone->wait();
+    uint32_t lockUs;
+    {
+        LockGuard guard(*m_uploadLock);
+        lockUs = ticksUsLow() - t0;
+        while (texture->uploads.load(std::memory_order_acquire))
+            m_uploadDone->wait();
+    }
     if (m_uploadBoost)
         jobs::raise(false, 0);
+    static std::atomic<uint32_t> s_lockLogs{0};
+    if (lockUs >= 20000 && s_lockLogs.fetch_add(1, std::memory_order_relaxed) < 40)
+        logInfo("gxm: a thread waited %.1f ms for the lock of the texture writes", lockUs / 1000.0);
     noteWriteWait(ticksUsLow() - t0, m_uploadBoost);
 }
 
 void FrameRenderer::settle(const Texture* texture)
 {
-    if (uploadDone(texture->lastTicket))
+    if (texture->lastTicket < m_firstUploading.load(std::memory_order_acquire))
         return;
     const bool timed = perf::timed();
     const uint32_t start = timed ? perf::now() : 0;
@@ -1597,6 +1711,8 @@ const FrameRenderer::FragmentEntry* FrameRenderer::createFragment(uint64_t key)
     info.colorDst = colorDst;
     info.alphaSrc = alphaFactor(colorSrc);
     info.alphaDst = alphaFactor(colorDst);
+    if (!blend && mask == render::ColorMaskZeroAlpha)
+        info.alphaSrc = info.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
     const bool plain = !blend && mask == 0xf;
     const SceGxmProgram* vertex = m_vertexPrograms[vertexProgram < render::VpCount ? vertexProgram : 0].program;
     SceGxmFragmentProgram* result = nullptr;
@@ -2098,6 +2214,248 @@ void FrameRenderer::planFrame(const render::Frame& frame, bool stretchDirect)
         }
         slot.direct = any && !depth;
     }
+    aliasCopies(frame);
+}
+
+// The entry of a scene that is a plain copy of a render target into another texture of the same size and format
+// (one cscreen quad over the whole target, no blending), or -1. create: a new pair gets an entry.
+int FrameRenderer::copyScene(const render::Frame& frame, uint32_t index, bool create)
+{
+    const render::Scene& scene = frame.scenes[index];
+    const render::TextureStorage* copy = scene.target.color;
+    if (m_plan[index].skipped || scene.drawCount != 1 || !copy || scene.target.face != 0)
+        return -1;
+    const render::DrawCall& d = frame.draws[scene.firstDraw];
+    const render::DrawState& s = d.state;
+    const render::TextureStorage* source = s.textures[0];
+    if (s.vertexProgram != render::VpCScreen || s.fragmentProgram != render::FpCScreen || s.blendEnable || s.alphaTest
+        || s.colorMask != 0xf || d.count != 4 || !d.vertices || !source || source == copy || !source->desc.target
+        || source->desc.cube || copy->desc.cube || source->desc.width != copy->desc.width
+        || source->desc.height != copy->desc.height || source->desc.format != copy->desc.format)
+        return -1;
+    // Position (3 floats) and texture coordinate (2) per corner: left top, right top, right bottom, left bottom.
+    const float* v = static_cast<const float*>(d.vertices);
+    static const float Whole[20] = { -1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, -1, 0, 1, 1, -1, -1, 0, 0, 1 };
+    for (uint32_t k = 0; k < 20; ++k)
+        if (v[k] != Whole[k])
+            return -1;
+    int free = -1;
+    for (uint32_t e = 0; e < CopyAliases; ++e)
+    {
+        if (m_aliases[e].copy == copy && m_aliases[e].source == source)
+            return int(e);
+        if (!m_aliases[e].copy && free < 0)
+            free = int(e);
+    }
+    if (!create)
+        return -1;
+    // Another source for the same copy: the new pair takes the old one's entry.
+    for (uint32_t e = 0; e < CopyAliases; ++e)
+        if (m_aliases[e].copy == copy)
+            free = int(e);
+    if (free < 0)
+        return -1;
+    m_aliases[free] = CopyAlias{ copy, source, false, false, false, 0 };
+    return free;
+}
+
+void FrameRenderer::aliasCopies(const render::Frame& frame)
+{
+    m_earlyCopyCount = 0;
+    const render::TextureStorage* gone[8];
+    while (m_releasedLock.test_and_set(std::memory_order_acquire))
+    {
+    }
+    const uint32_t released = m_releasedCount;
+    for (uint32_t k = 0; k < released && k < 8; ++k)
+        gone[k] = m_releasedTextures[k];
+    m_releasedCount = 0;
+    m_releasedLock.clear(std::memory_order_release);
+    for (CopyAlias& a : m_aliases)
+    {
+        bool drop = released > 8;
+        for (uint32_t k = 0; k < released && k < 8 && !drop; ++k)
+            drop = gone[k] == a.copy || gone[k] == a.source;
+        if (drop)
+            a = CopyAlias{};
+    }
+    if (!m_copyAlias)
+        return;
+    // debug_copy_alias_toggle=N: the copies are drawn / left out in turn for N frames each, with the GPU time of each.
+    if (m_aliasToggle && ++m_aliasToggleFrames >= m_aliasToggle)
+    {
+        // Short windows in turn, summed per side: the scene is the same for both on average.
+        static uint64_t s_sum[2] = {};
+        static uint32_t s_count[2] = {}, s_windows = 0;
+        uint32_t sum = 0, count = 0;
+        perf::takeGpuBusyWindow(sum, count);
+        s_sum[m_aliasToggledOff ? 1 : 0] += sum;
+        s_count[m_aliasToggledOff ? 1 : 0] += count;
+        if (++s_windows % 20 == 0)
+        {
+            logInfo("debug_copy_alias_toggle: %u windows: copies left out: gpu busy %.2f ms (%u frames timed) | drawn: "
+                    "%.2f ms (%u frames)", s_windows, s_count[0] ? s_sum[0] / 1000.0 / s_count[0] : 0.0, s_count[0],
+                    s_count[1] ? s_sum[1] / 1000.0 / s_count[1] : 0.0, s_count[1]);
+            s_sum[0] = s_sum[1] = 0;
+            s_count[0] = s_count[1] = 0;
+        }
+        m_aliasToggledOff = !m_aliasToggledOff;
+        m_aliasToggleFrames = 0;
+    }
+
+    // First pass, on a copy of the state: is a copy read after its source was drawn to again?
+    const uint32_t None = ~0u;
+    bool violated[CopyAliases] = {};
+    uint32_t firstCopy[CopyAliases];
+    CopyAlias state[CopyAliases];
+    for (uint32_t e = 0; e < CopyAliases; ++e)
+    {
+        firstCopy[e] = None;
+        state[e] = m_aliases[e];
+    }
+    for (uint32_t i = 0; i < frame.sceneCount; ++i)
+    {
+        if (m_plan[i].skipped)
+            continue;
+        const render::Scene& scene = frame.scenes[i];
+        const int entry = copyScene(frame, i, true);
+        if (entry >= 0)
+        {
+            if (state[entry].copy != m_aliases[entry].copy || state[entry].source != m_aliases[entry].source)
+            {
+                state[entry] = m_aliases[entry];    // made by copyScene just now
+                violated[entry] = false;
+                firstCopy[entry] = None;
+            }
+            state[entry].have = true;
+            state[entry].dirty = false;
+            if (firstCopy[entry] == None)
+                firstCopy[entry] = i;
+            continue;
+        }
+        for (uint32_t e = 0; e < CopyAliases; ++e)
+        {
+            CopyAlias& a = state[e];
+            if (!a.copy || !a.have)
+                continue;
+            if (scene.target.color == a.source)
+                a.dirty = true;
+            if (scene.target.color == a.copy)
+            {
+                // Drawn to by something else: with the copy left out its old content would be missing.
+                violated[e] = true;
+                a.have = false;
+            }
+        }
+        for (uint32_t n = 0; n < scene.drawCount; ++n)
+        {
+            for (const render::TextureStorage* t : frame.draws[scene.firstDraw + n].state.textures)
+            {
+                if (!t || !t->desc.target)
+                    continue;
+                for (uint32_t e = 0; e < CopyAliases; ++e)
+                    if (t == state[e].copy && state[e].have && state[e].dirty)
+                        violated[e] = true;
+            }
+        }
+    }
+
+    bool leaveOut[CopyAliases];
+    for (uint32_t e = 0; e < CopyAliases; ++e)
+    {
+        CopyAlias& a = m_aliases[e];
+        leaveOut[e] = false;
+        if (!a.copy)
+            continue;
+        if (violated[e])
+        {
+            a.clean = 0;
+            if (a.active)
+            {
+                // The copy that was left out is needed after all: this frame's copy scene is drawn once more before
+                // everything else, while the source still holds the picture it should have copied.
+                a.active = false;
+                if (firstCopy[e] != None)
+                {
+                    m_earlyCopies[m_earlyCopyCount++] = firstCopy[e];
+                    ++m_aliasEarly;
+                }
+                else
+                {
+                    static uint32_t s_logged = 0;
+                    if (++s_logged <= 8)
+                        logError("gxm: copy_alias: frame %u reads a scene copy that was left out and makes no new one "
+                                 "(%ux%u): one frame with an old picture in an effect", frame.index,
+                                 unsigned(a.copy->desc.width), unsigned(a.copy->desc.height));
+                }
+            }
+        }
+        else if (a.clean < 0xffff)
+        {
+            ++a.clean;
+        }
+        leaveOut[e] = !violated[e] && a.clean >= 30 && !m_aliasToggledOff;
+    }
+
+    // Second pass: leaves the copies out and points their readers at the source.
+    for (uint32_t i = 0; i < frame.sceneCount; ++i)
+    {
+        if (m_plan[i].skipped)
+            continue;
+        const render::Scene& scene = frame.scenes[i];
+        const int entry = copyScene(frame, i, false);
+        if (entry >= 0)
+        {
+            CopyAlias& a = m_aliases[entry];
+            a.have = true;
+            a.dirty = false;
+            a.active = leaveOut[entry];
+            if (a.active)
+            {
+                m_plan[i].skipped = true;
+                m_plan[i].carriedTo = i;
+                m_plan[i].depthUsed = false;
+                ++m_aliasSkipped;
+            }
+            else
+            {
+                ++m_aliasDrawn;
+            }
+            continue;
+        }
+        for (CopyAlias& a : m_aliases)
+        {
+            if (!a.copy || !a.have)
+                continue;
+            if (scene.target.color == a.source)
+                a.dirty = true;
+            if (scene.target.color == a.copy)
+                a.have = a.active = false;
+        }
+        for (uint32_t n = 0; n < scene.drawCount; ++n)
+        {
+            for (const render::TextureStorage*& t : frame.draws[scene.firstDraw + n].state.textures)
+            {
+                if (!t || !t->desc.target)
+                    continue;
+                for (const CopyAlias& a : m_aliases)
+                {
+                    if (t == a.copy && a.active && !a.dirty)
+                    {
+                        t = a.source;
+                        const_cast<render::TextureStorage*>(a.source)->lastUse = frame.index;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (perf::enabled() && ++m_aliasFrames >= 300)
+    {
+        logInfo("gxm: copy_alias: 300 frames, %u scene copies left out, %u drawn, %u drawn early", m_aliasSkipped,
+                m_aliasDrawn, m_aliasEarly);
+        m_aliasFrames = m_aliasSkipped = m_aliasDrawn = m_aliasEarly = 0;
+    }
 }
 
 namespace
@@ -2151,7 +2509,7 @@ uint32_t flushTransitions(const render::Frame& frame, const uint32_t* order, uin
 bool lateSky(const render::DrawCall& d, const render::TextureStorage* target)
 {
     const render::DrawState& s = d.state;
-    if (!d.count || s.fragmentProgram != render::FpCSky || !s.depthEnable || (s.colorMask & 7) != 7
+    if (!d.count || (s.fragmentProgram != render::FpCSky && s.fragmentProgram != render::FpCSky2) || !s.depthEnable || (s.colorMask & 7) != 7
         || (s.depthFunc != 2 && s.depthFunc != 4))
         return false;
     for (const render::TextureStorage* t : s.textures)
@@ -2397,6 +2755,21 @@ FrameRenderer::Shown FrameRenderer::drawFrame(const render::Frame& frame, const 
     if (frame.uploads)
         waitFrameUploads(frame);
     lap(perf::RenderUploadWait);
+
+    // Scene copies that were left out and are needed after all (aliasCopies).
+    for (uint32_t k = 0; k < m_earlyCopyCount; ++k)
+    {
+        const ScenePlan& p = m_plan[m_earlyCopies[k]];
+        sceGxmBeginScene(m_context, 0, renderTarget(p.width, p.height), nullptr, nullptr, nullptr, p.color, nullptr);
+        sceGxmSetViewportEnable(m_context, SCE_GXM_VIEWPORT_ENABLED);
+        sceGxmSetRegionClip(m_context, SCE_GXM_REGION_CLIP_NONE, 0, 0, p.width - 1, p.height - 1);
+        sceGxmSetTwoSidedEnable(m_context, SCE_GXM_TWO_SIDED_DISABLED);
+        sceGxmSetPrecomputedVertexState(m_context, nullptr);
+        sceGxmSetPrecomputedFragmentState(m_context, nullptr);
+        m_main.state.reset(1.0f, 1.0f);
+        draw(m_main, frame, frame.scenes[m_earlyCopies[k]].firstDraw);
+        gputime::endScene(m_context, nullptr, p.width, p.height, 1, false, false);
+    }
 
     for (uint32_t i = 0; i < sceneCount; ++i)
     {

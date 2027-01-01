@@ -627,6 +627,10 @@ public:
     // a discarded buffer is undefined in D3D9).
     typedef uint32_t (*UnlockExtent)(const x86::CPU& cpu, x86::reg32 buffer, x86::reg32 data, UINT size);
     static void setUnlockExtent(UnlockExtent extent);
+    // Called at the start of CreateVertexBuffer with the length the guest asks for; returns the length to make.
+    typedef UINT (*CreateLength)(const x86::CPU& cpu, UINT length);
+    static void setCreateLength(CreateLength length);
+    static UINT createLength(const x86::CPU& cpu, UINT length);
 
     HRESULT GetDevice(WinApplication* app, x86::CPU& cpu, x86::reg32* device);
     DWORD SetPriority(WinApplication* app, x86::CPU& cpu, DWORD priority);
@@ -650,6 +654,23 @@ public:
     // The bytes of an unlock into the shadow and the GPU copy (the queue thread, in queue order).
     void upload(UINT offset, UINT size, DWORD flags, const void* bytes);
 
+    // Fresh buffers (d3d9.cpp createFresh, setting buffer_queue): made by the game thread with the guest copy only,
+    // while the queue thread still runs. finishFresh (queue thread, a record of its own) adds the GPU copy, the device
+    // reference and the entry in the buffer list; the first Lock hands out the guest copy, and its Unlock queues
+    // storeFresh (guest copy to GPU copy). Nothing queued before the creation can name the buffer, so none of this
+    // waits for the queue. Everything after the first Unlock goes the usual way.
+    struct Fresh {};
+    Buffer(Device* device, Kind kind, UINT size, DWORD usage, DWORD pool, DWORD format, MemMap* shadow, Fresh);
+    bool fresh() const                      { return m_fresh; }             // game thread: no Unlock yet
+    bool freshLocked() const                { return m_freshLocks != 0; }   // game thread
+    bool freshQueued() const                { return m_freshQueued.load(std::memory_order_acquire) != 0; }
+    void noteFreshQueued()                  { m_freshQueued.fetch_add(1, std::memory_order_relaxed); }
+    HRESULT freshLock(UINT offset, UINT size, x86::reg32* data);
+    bool freshUnlock(UINT& offset, UINT& size);     // true at the last Unlock: the range to store
+    void endFresh();                                // game thread, queue drained: an ordinary buffer from now on
+    void finishFresh();
+    void storeFresh(UINT offset, UINT size);
+
 private:
     // The shadow's range into the GPU copy (a fresh one when frames in flight read it); buffers().mutex held.
     void store(UINT offset, UINT size, DWORD flags);
@@ -667,6 +688,10 @@ private:
     UINT                    m_privateOffset = 0, m_privateSize = 0;
     DWORD                   m_privateFlags = 0;
     std::atomic<int>        m_privateLocks{0};     // game thread locks, the game or the queue thread unlocks
+    bool                    m_fresh = false;
+    bool                    m_deviceRef = true;     // the constructor or finishFresh took a device reference
+    int                     m_freshLocks = 0;
+    std::atomic<int>        m_freshQueued{0};       // fresh records queued and not run yet
 };
 
 // IDirect3DVolumeTexture9 (Carbon: the colour-grading LUT made by 0073c1a0 and filled by D3DXFillVolumeTexture, and
@@ -866,6 +891,15 @@ enum : uint8_t
 };
 
 // The active effect pass of a draw: its kind and value blocks (parameters, shared parameters of its pool).
+// EffectDraw::pad[1] of draws that are not screen effects (development): debug_skip_cycle's comparison groups.
+enum DrawVariant : uint8_t
+{
+    VariantGameMask     = 1,    // mask_game: opaque draws leave alpha alone, as the game asks
+    VariantSkyBlended   = 2,    // sky_blend: the sky's second layer blended, as the game asks
+    VariantOldSky       = 4,    // sky_old: csky_v / csky_f
+    VariantNoHeadlight  = 8     // hl_plain: world draws without the projected headlight
+};
+
 struct EffectDraw
 {
     uint16_t    own, shared;

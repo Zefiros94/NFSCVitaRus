@@ -85,6 +85,9 @@ come before Drift, Canyon, Pursuit Tag and Pursuit Knockout after it (R1/L1 skip
 (cars 3-9 m or 3-26 m from the bot in the first "race_order: 0 s" line), as the runs without it did. Open: what else
 picks the race. Until then compare runs of the same grid only (the 0 s line tells them apart).
 
+A long run with a different race each time (2026-12-30): `FeWorldMapQuickList=rightv cross` presses `right` once more
+on each visit. `down` does nothing in this list: the runs ln1 / ln2 with `down cross` raced one route 9 times. Checked in run ln3 (filter 0: 4 races, 4 routes, finishes in different places). The logged "list cursor" stays at -1 all the same.
+
 Drift race with the test-only win (bot_drift_win, see below):
 
 ```
@@ -270,6 +273,10 @@ Also on by default with `ai_drive=on` since 2026-12-20 (each `=off` turns it off
   when it was won, so `cross` repeats the same race (gsoak: one circuit race 4 times). Career runs therefore use the
   list, one race further each time: `WorldMapMain=wait wait wait start wait wait,FeWorldMapQuickList=shot rightv shot
   cross` (work/nfscvita_career2.cfg).
+- Steering the map cursor (2026-12-28, runs mc1 / mc2 / mv6): `sleft` / `sright` / `sup` / `sdown` move it about 60 pixels a
+  step and it snaps to a nearby event, but the way depends on the frame times: the same steps reached the boss Wolf's race
+  in mc2 and a normal sprint in mv6. Not usable to pick a certain event. For story movies start a new career instead
+  (work/newcareer_movie.sh: seq01 after 1 min, seq02 after 2.5 min).
 - PC (same menus, for mapping them live): Enter accept, Esc back, Space quick list, 1 territory control, 2 legend (a held 2 minimized the window once).
   Synthetic key presses must be held ~0.25 s, a plain tap does not register on the title screen.
 
@@ -279,6 +286,9 @@ Also on by default with `ai_drive=on` since 2026-12-20 (each `=off` turns it off
 - From the career: `...,FeMainMenu_Sub=cross,FeMainMenu=cross,WorldMapMain=circle,@roam=wait` (`circle` leaves the
   map into free roam).
 - Race restart (quick race): `start`, then `FePauseMain=cross down cross`, then `FeDialog/FePauseMain=down cross` (OK; Cancel is the default) (user 12-13; listed before `@6`, which also matches the pause menu). work/restart_loop.sh.
+- Race exit and the same race loaded afresh (quick race, 2026-12-27, run bg2; plays the start cinematic each time, a restart
+  does not): `FePauseMain=wait wait right wait cross`, `FeDialog/FePauseMain=down cross`; the game returns to the main menu and
+  the Quick Race steps run again (work/nfscvita_bg2.cfg, about 70 s a round).
 - Pause menu in free roam: `start` opens FePauseMain (carousel); `left cross` returns to free roam.
 - In-race options (quick race, 2026-12-19 runs regopt1-4): the pause carousel starts on RESTART and does not move
   left (`left cross` = Restart, then `FeDialog=cross` picks Cancel: a loop). Order to the right: EXIT, PHOTO (opens

@@ -35,6 +35,7 @@ set(NFSU_PLATFORM_SOURCES
   src/platform/time.cpp
   src/platform/sha256.cpp
   src/platform/sync.cpp
+  src/platform/static_guard.cpp
   src/platform/msgqueue.cpp
   src/platform/mmx_selftest.cpp
   src/platform/fpu_selftest.cpp
@@ -120,6 +121,7 @@ set(NFSU_GAME_PORT_SOURCES
   src/nfsc/online.cpp
   src/nfsc/load_trace.cpp
   src/nfsc/load_slice.cpp
+  src/nfsc/track_order.cpp
   src/nfsc/city_packs.cpp
   src/nfsc/solids_lookup.cpp
   src/nfsc/race_cars.cpp
